@@ -2,26 +2,22 @@
 
 本目录是基于 ESP-IDF 的独立固件工程。目标芯片为 ESP32-C3，目标 ESP-IDF 版本为 `v5.5.1`。原始固件配置不会自动迁移到新固件。
 
-## 功能与状态
+## 启动和维护
 
-- USB Serial/JTAG 维护控制台在 Wi-Fi 初始化前可用。
-- 配置使用带版本号和 CRC 校验的 NVS 双槽存储；启动流程不会自动擦除 NVS。
-- 连续启动失败保护和 USB 安全模式用于故障恢复。
-- 初次启动约 10 秒后广播 `SMS-Forwarder-AP` 供配网；STA 成功连接上游 Wi-Fi 后关闭 AP，已配置设备后续失去上游 Wi-Fi 时广播 `ESP32-AP-xxxxxx` 恢复入口。
-- SPIFFS 提供配置页面；支持本地 WebSerial 维护、配置导入导出和带认证的 OTA 上传。
-- 使用双应用分区，并启用 bootloader 应用回滚。
-- ML307A UART 传输默认关闭。当前尚未验证开发板 UART 引脚、控制引脚和波特率；确认硬件参数前不得启用蜂窝消息或通知功能。
+- 每次重启先开启实体 USB 维护控制台，随后尝试启动网络。通过数据线直接连接设备时，不需要输入网页管理员密码。
+- 首次启动没有有效配置时，直接开启 `SMS-Forwarder-AP`。手机或电脑连上后，访问 `http://192.168.4.1/` 配置主 Wi-Fi、配网 AP 密码和网页管理员密码。保存后重启，网络设置生效。
+- 已配置的设备正常启动时先连主 Wi-Fi，获得 IP 后从局域网打开设备网页。启动后约 10 秒仍未连通时开启配网热点；连接成功后关闭热点。运行中失去上游 Wi-Fi 时，会尝试重连并开启 `ESP32-AP-xxxxxx`。
+- 连续启动失败时，进入安全模式并保留恢复热点。配置仍有效时，需使用现有管理员密码管理。网页资源内嵌在应用镜像里，随应用一起更新；系统不需要单独的 SPIFFS 镜像来提供配置页面。
+- 配置使用带版本和 CRC 的 NVS 双槽保存，启动不会自动擦除 NVS。认证 OTA 写入备用应用分区，新版本启动后通过健康检查才确认。
+- ML307A UART 默认关闭，短信和通知尚未接入。当前尚未验证开发板 UART 引脚、控制引脚和波特率。
+
+网页服务启动且配网热点或上游 Wi-Fi 可用后，可以通过网页管理；应用 USB 控制台仍可使用。网络启动失败或运行中断线时，可直接用 USB 排查或修复配置。芯片的 ROM USB 下载模式独立于应用维护控制台。
 
 ## 安全配置
 
-新固件不会迁移原固件中的 Wi-Fi、手机号或业务配置。首次启动不会自动把默认模板标记为已初始化；设备会保持 USB 维护通道可用，并在启动约 10 秒后提供配网 AP。通过配网 AP 访问页面时，安全恢复模式只开放配置读取、Wi-Fi 扫描和配置写入/保存，且要求客户端来自设备 AP 子网。AP 与网页密码应设置为强口令；若编译配置中没有 AP 密码，初次配网 AP 会开放广播，附近人员可能连接，因此建议先用 USB 完成初始化或在本地构建时设置 AP 密码。
+原固件的 Wi-Fi、手机号和业务配置不会自动迁移。未初始化时，只允许来自设备 AP 子网的客户端在设备的 AP 地址读取已脱敏的配置、扫描 Wi-Fi、编辑和保存配置；初始化后，网页管理操作需使用管理员密码；实体 USB 维护不受该网页验证限制。
 
-构建前在 `idf.py menuconfig` 的 **WiFi Forwarder** 菜单配置两项不同的本地密钥：
-
-- 配置 AP 密码：至少 8 个字符。
-- Web 管理员密码：至少 12 个字符。
-
-未设置密钥时，固件保持在 USB 维护模式，直到完成配置。不要把真实凭据写入仓库、`sdkconfig`、测试数据或共享日志。仓库忽略本地生成的 `sdkconfig` 和构建目录。
+配网 AP 密码应为 8–63 个字符，网页管理员密码至少 8 个字符。可在本地 `idf.py menuconfig` 的 **WiFi Forwarder** 菜单设定部署时使用的初始密钥。如果没有设置初始 AP 密码，首次配网热点会开放，请在受控环境下立即完成初始化并设置不同的 AP 和管理员密码。不要提交含真实凭据的 `sdkconfig`、构建产物和日志。
 
 ## 使用与法律合规
 
@@ -46,75 +42,39 @@ idf.py menuconfig
 idf.py build
 ```
 
-执行 `idf.py build` 后，烧录前先检查生成的分区表和应用镜像大小。未验证应用大小、AP 行为、USB 恢复路径及 OTA 回滚前，不要向设备烧录。
+执行 `idf.py build` 后，检查生成的分区表以及应用镜像是否小于单个 `0x140000` 字节的应用槽。以下本地检查不需要连接板子。
 
-## 自动化测试
+## 本地检查
 
-在本目录运行契约测试：
+在固件目录运行：
 
-```powershell
-python -m unittest discover -s tests -p "test_*.py"
-node --test tests/webserial_teardown.test.js
+```sh
+python3 -m unittest discover -s tests -p 'test_*.py'
+node --check web/app.js
 ```
 
-这些测试检查分区布局、关键启动配置、恢复约束和 WebSerial 连接清理逻辑；通过测试不等同于已在实体设备上完成验证。
+未设置 `ESP32_TEST_BASE_URL` 时，涉及设备的 HTTP 测试会跳过。要验证初始化及已配置设备的恢复流程，可在本机临时目录安装 Playwright，并运行回环地址上的模拟设备测试：
 
-设备处于首次初始化安全模式且电脑已连接设备 AP 时，可额外运行只读 HTTP 冒烟测试：
-
-```powershell
-$env:ESP32_TEST_BASE_URL = "http://192.168.4.1"
-python -m unittest discover -s tests -p "test_live_device_http.py"
-Remove-Item Env:ESP32_TEST_BASE_URL
+```sh
+pw_tmp=$(mktemp -d)
+npm install --prefix "$pw_tmp" playwright
+"$pw_tmp/node_modules/.bin/playwright" install chromium
+ESP32_PLAYWRIGHT_MODULE="$pw_tmp/node_modules/playwright" node --test tests/network_web_smoke.test.cjs
 ```
 
-该测试核对设备页面资源与工作区是否一致、状态/配置脱敏、Wi-Fi 扫描和未授权请求拒绝；扫描只改变当前运行中的无线模式，不保存配置或重启设备。
+只预览网页时可使用 `python3 -m http.server 8765 --bind 127.0.0.1 --directory web` 从本机打开 `http://127.0.0.1:8765/`。编译和本地测试不能证明实体设备的 USB 控制台、热点、Wi-Fi 重连和 OTA 回滚已经可用。
 
-## USB 维护
+## 实体 USB 维护
 
-通过设备的 USB Serial/JTAG COM 端口以 `115200` 波特率连接。常用文本命令如下：
+用数据线连接设备，在串口终端以 `115200` 打开 USB 串口。可查询状态、管理配置或请求重启，无需输入网页管理员密码。这是本地维护权限，应限制不受信任人员接触设备。网页可用时串口也可以继续使用；此入口与底层 USB 烧录相互独立。串口里输入 `help` 查看命令。
 
-```text
-help
-status
-logs
-config show
-config set wifi_ssid MyNetwork
-config set wifi_password MyPassword
-config save
-reboot
-```
+也可在本目录运行 `python3 tools/usb_panel/serve.py --port 0`，用 Chrome 或 Edge 打开终端打印的本机地址，再选择 USB 串口。
 
-示例中的 `MyNetwork` 和 `MyPassword` 是占位值，请勿直接用于真实网络。
+## 网页维护接口
 
-控制台也支持逐行 JSON 请求。请求示例：
+设备通过 `POST /api/maintenance` 接收 JSON 请求，例如 `{"v":1,"id":"1","op":"status"}`；响应回传请求的 `id`。支持查询状态和日志、扫描 Wi-Fi、修改或导入导出配置、检查或回滚 OTA 和重启。上传应用镜像使用管理员认证的 `POST /api/ota`。
 
-```json
-{"v":1,"id":"1","op":"status"}
-```
-
-响应以 `@` 开头，并回传相同的 `id`。支持的操作包括 `status`、`logs`、`wifi.scan`、`config.get`、`config.set`、`config.clear`、`config.save`、`config.import`、`config.export`、`config.reset`、`ota.status`、`ota.rollback`、`recovery.clear` 和 `reboot`。
-
-### USB 维护烟测
-
-在 Windows PowerShell 中运行以下命令，可检查 USB 状态、密钥脱敏、日志崩溃特征、OTA 状态、帮助响应和输入拒绝路径：
-
-```powershell
-.\tests\test_live_device_usb.ps1 -PortName COM3
-```
-
-该脚本会发送必然被拒绝的超长 SSID、非法心跳数字、溢出值和负数 `config.set` 请求，并核对配置未变化；不会调用 `config.save`，也不执行 Wi-Fi 扫描、复位或 OTA 操作。
-
-## 本地初始化与 WebSerial 面板
-
-在本目录启动本地维护面板：
-
-```powershell
-python .\tools\usb_panel\serve.py
-```
-
-然后在桌面版 Chrome 或 Edge 打开 `http://127.0.0.1:8765/`。默认显示初始化/故障恢复向导；扫描已授权 USB 设备，首次使用通过浏览器弹窗授权。初始化保存成功后，页面切换到正式管理端。服务仅绑定本机回环地址，页面由本机提供，无需互联网连接。
-
-手机配网时，连接设备广播的 AP 并在浏览器打开 `http://192.168.4.1/`。已连接上游 Wi-Fi 后，设备会关闭 AP；后续上游 Wi-Fi 断开时，设备使用 `ESP32-AP-` 加设备 MAC 末三字节十六进制后缀重新广播。
+日后需要验证实体设备时，可以从已连接设备配网热点的电脑设置 `ESP32_TEST_BASE_URL=http://192.168.4.1`，再运行 `python3 -m unittest discover -s tests -p 'test_live_device_http.py'`。这组测试检查页面资源、状态和配置脱敏、扫描及未授权拒绝；不会保存配置、重启设备或烧录。
 
 ## 分区布局
 
@@ -126,9 +86,9 @@ python .\tools\usb_panel\serve.py
 | `otadata` | `0xE000` | `0x2000` | OTA 启动选择数据 |
 | `app0` | `0x10000` | `0x140000` | OTA 应用槽 0 |
 | `app1` | `0x150000` | `0x140000` | OTA 应用槽 1 |
-| `storage` | `0x290000` | `0x160000` | SPIFFS 页面资源 |
+| `storage` | `0x290000` | `0x160000` | 保留的历史分区；当前网页不依赖它 |
 | `coredump` | `0x3F0000` | `0x10000` | 崩溃转储 |
 
 ## 恢复限制
 
-应用控制台可恢复配置、网络和失败的 OTA 更新。如果两个应用槽都不可用，或 ROM USB 下载路径失效，ESP32-C3 ROM 下载模式仍可能要求在复位时操作实体启动绑带。固件无法保证从损坏的启动路径恢复。原始整片 Flash 备份可能含 Wi-Fi 凭据、电话号码及业务数据，必须仅在本地私下保管，不要上传到公开仓库。
+恢复网页用于修复网络配置和管理 OTA。如果两个应用槽都不可用，或 ROM USB 下载路径失效，ESP32-C3 ROM 下载模式仍可能要求在复位时操作实体启动绑带。固件无法保证从损坏的启动路径恢复。原始整片 Flash 备份可能含 Wi-Fi 凭据、电话号码及业务数据，必须仅在本地私下保管，不要上传到公开仓库。

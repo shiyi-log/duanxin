@@ -42,10 +42,8 @@ h3 { margin: 0; font-size: 15px; font-weight: 650; }
 .icon-button { width: 36px; border: 1px solid #cbd5d7; border-radius: 4px; background: #fff; color: #385156; font-size: 19px; line-height: 1; }
 .transport-bar { display: flex; min-height: 58px; align-items: center; padding: 9px 28px; border-bottom: 1px solid #dce2e4; background: #fff; }
 .transport-group { flex-wrap: wrap; width: 100%; }
-.transport-group label, .device-select-label { color: #53646a; font-size: 12px; }
+.transport-group label { color: #53646a; font-size: 12px; }
 .transport-group input { width: min(260px, 100%); }
-#usb-devices { flex: 1 1 100%; min-width: 0; max-width: 420px; }
-.transport-hint { color: #77848a; font-size: 11px; }
 .primary-button, .quiet-button, .danger-button, .file-button { min-height: 35px; border: 1px solid #c3d0d2; border-radius: 4px; padding: 7px 12px; background: #fff; color: #30474c; font-size: 12px; font-weight: 600; }
 .primary-button { border-color: #176f68; background: #176f68; color: #fff; }
 .primary-button:hover:not(:disabled) { background: #125e58; }
@@ -96,7 +94,8 @@ main { max-width: 1520px; margin: 0 auto; padding: 20px 28px 38px; }
 .field-heading { justify-content: space-between; margin: 4px 0 0; }
 .field-heading label, .field-label { color: #43545a; font-size: 11px; font-weight: 600; }
 .network-fields > input, .security-fields > input, .transport-group input, .transport-group select, .network-fields select { width: 100%; min-height: 36px; border: 1px solid #c8d3d5; border-radius: 4px; padding: 7px 9px; background: #fff; color: #243138; }
-.network-fields > .wifi-results { height: 112px; padding: 4px; }
+.network-fields > .wifi-results, #wifi-scan-results-manage { height: 112px; padding: 4px; }
+#wifi-scan-results-manage { width: min(100%, 520px); margin-bottom: 14px; border: 1px solid #c8d3d5; border-radius: 4px; background: #fff; color: #243138; }
 .network-fields .field-label { margin-top: 5px; }
 .small-button { min-height: 30px; padding: 5px 9px; font-size: 11px; }
 .two-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
@@ -174,7 +173,6 @@ code { border-radius: 3px; padding: 1px 4px; background: #e4e9e9; color: #394e52
   .transport-bar { padding: 10px 14px; }
   .transport-group { min-width: 0; max-width: 100%; align-items: flex-start; }
   .transport-group select { width: min(260px, 100%); }
-  .transport-hint { flex: 1 0 100%; }
   main { padding: 16px 14px 28px; }
   .wizard-layout { max-width: 100%; grid-template-columns: 1fr; }
   .wizard-steps { grid-template-columns: 1fr; gap: 3px; padding: 9px; border-right: 0; border-bottom: 1px solid #e0e6e7; }

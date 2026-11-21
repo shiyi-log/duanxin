@@ -1,5 +1,6 @@
 #include "app_state.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,10 +28,13 @@ static bool s_reboot_queued;
 static esp_netif_t *s_wifi_ap_netif;
 static esp_netif_t *s_wifi_sta_netif;
 static bool s_wifi_initialized;
+static atomic_bool s_wifi_scan_ready;
 static bool s_wifi_started;
 static bool s_wifi_handler_registered;
 static bool s_ip_handler_registered;
 static bool s_wifi_ever_connected;
+static bool s_station_configured;
+static char s_ap_password[sizeof(g_fw_config.ap_password)];
 
 #define AP_START_DELAY_MS 10000
 #define INITIAL_AP_SSID "SMS-Forwarder-AP"
@@ -61,13 +65,19 @@ static void copy_wifi_field(void *destination, size_t destination_size,
     if (length < destination_size) memset(output + length, 0, destination_size - length);
 }
 
+static esp_err_t set_setup_ap(const char *ssid);
+
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
-    (void)data;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         g_app_runtime.wifi_connected = false;
-        if (strcmp(g_fw_config.mode, "wifi") == 0) {
+        const wifi_event_sta_disconnected_t *disconnected = data;
+        if (disconnected) {
+            ESP_LOGW(TAG, "Wi-Fi uplink disconnected: reason=%u rssi=%d",
+                     (unsigned)disconnected->reason, (int)disconnected->rssi);
+        }
+        if (s_station_configured) {
             if (s_wifi_ever_connected) {
                 uint8_t mac[6] = {0};
                 char ssid[33] = "ESP32-AP-000000";
@@ -75,20 +85,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
                     snprintf(ssid, sizeof(ssid), "ESP32-AP-%02X%02X%02X",
                              mac[3], mac[4], mac[5]);
                 }
-                esp_wifi_set_mode(WIFI_MODE_APSTA);
-                wifi_config_t ap = {0};
-                copy_wifi_field(ap.ap.ssid, sizeof(ap.ap.ssid), ssid, strlen(ssid));
-                ap.ap.ssid_len = strlen((char *)ap.ap.ssid);
-                copy_wifi_field(ap.ap.password, sizeof(ap.ap.password),
-                                g_fw_config.ap_password, sizeof(g_fw_config.ap_password));
-                ap.ap.channel = 1;
-                ap.ap.max_connection = 4;
-                ap.ap.authmode = strlen(g_fw_config.ap_password) >= 8 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-                if (esp_wifi_set_config(WIFI_IF_AP, &ap) == ESP_OK) {
-                    g_app_runtime.ap_active = true;
-                    snprintf(g_app_runtime.ap_ssid, sizeof(g_app_runtime.ap_ssid), "%s", ssid);
-                    ESP_LOGW(TAG, "Wi-Fi unavailable; recovery AP active: %s", ssid);
-                }
+                esp_err_t ap_err = set_setup_ap(ssid);
+                if (ap_err != ESP_OK) ESP_LOGE(TAG, "Could not start recovery AP: %s", esp_err_to_name(ap_err));
             }
             esp_wifi_connect();
         }
@@ -109,18 +107,23 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 
 static esp_err_t set_setup_ap(const char *ssid)
 {
-    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
-    if (err != ESP_OK) return err;
     wifi_config_t ap = {0};
     snprintf((char *)ap.ap.ssid, sizeof(ap.ap.ssid), "%s", ssid);
     ap.ap.ssid_len = strlen((char *)ap.ap.ssid);
     copy_wifi_field(ap.ap.password, sizeof(ap.ap.password),
-                    g_fw_config.ap_password, sizeof(g_fw_config.ap_password));
+                    s_ap_password, sizeof(s_ap_password));
     ap.ap.channel = 1;
     ap.ap.max_connection = 4;
-    ap.ap.authmode = strlen(g_fw_config.ap_password) >= 8 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    ap.ap.authmode = strlen(s_ap_password) >= 8 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+    if (err != ESP_OK) return err;
     err = esp_wifi_set_config(WIFI_IF_AP, &ap);
     if (err != ESP_OK) return err;
+    if (!s_wifi_started) {
+        err = esp_wifi_start();
+        if (err != ESP_OK) return err;
+        s_wifi_started = true;
+    }
     g_app_runtime.ap_active = true;
     snprintf(g_app_runtime.ap_ssid, sizeof(g_app_runtime.ap_ssid), "%s", ssid);
     if (ap.ap.authmode == WIFI_AUTH_OPEN) {
@@ -148,14 +151,14 @@ static esp_err_t schedule_fallback_ap(void)
     return created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
-static esp_err_t ensure_wifi_stack(bool include_ap)
+static esp_err_t ensure_wifi_stack(void)
 {
     esp_err_t err = esp_netif_init();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
     err = esp_event_loop_create_default();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
 
-    if (include_ap && !s_wifi_ap_netif) {
+    if (!s_wifi_ap_netif) {
         s_wifi_ap_netif = esp_netif_create_default_wifi_ap();
         if (!s_wifi_ap_netif) return ESP_FAIL;
     }
@@ -166,6 +169,7 @@ static esp_err_t ensure_wifi_stack(bool include_ap)
 
     if (!s_wifi_initialized) {
         wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+        init.nvs_enable = 0;
         err = esp_wifi_init(&init);
         if (err != ESP_OK) return err;
         s_wifi_initialized = true;
@@ -188,26 +192,10 @@ esp_err_t app_wifi_scan(cJSON **records)
     if (!records) return ESP_ERR_INVALID_ARG;
     *records = NULL;
 
-    esp_err_t err = ensure_wifi_stack(false);
-    if (err != ESP_OK) return err;
-    if (!s_wifi_started) {
-        err = esp_wifi_set_mode(WIFI_MODE_STA);
-        if (err != ESP_OK) return err;
-        err = esp_wifi_start();
-        if (err != ESP_OK) return err;
-        s_wifi_started = true;
-    } else {
-        wifi_mode_t mode;
-        err = esp_wifi_get_mode(&mode);
-        if (err != ESP_OK) return err;
-        if (mode == WIFI_MODE_AP) {
-            err = esp_wifi_set_mode(WIFI_MODE_APSTA);
-            if (err != ESP_OK) return err;
-        }
-    }
-
+    // USB starts first; a scan can wait until startup has configured and started Wi-Fi.
+    if (!atomic_load(&s_wifi_scan_ready)) return ESP_ERR_INVALID_STATE;
     wifi_scan_config_t scan = {0};
-    err = esp_wifi_scan_start(&scan, true);
+    esp_err_t err = esp_wifi_scan_start(&scan, true);
     if (err != ESP_OK) return err;
 
     uint16_t count = 0;
@@ -250,72 +238,31 @@ esp_err_t app_wifi_scan(cJSON **records)
     return ESP_OK;
 }
 
-static esp_err_t start_wifi_and_web(void)
+static esp_err_t start_wifi_and_web(wifi_config_t *station)
 {
-    esp_err_t err = ensure_wifi_stack(true);
+    esp_err_t err = ensure_wifi_stack();
     if (err != ESP_OK) return err;
 
-    bool station_configured = strcmp(g_fw_config.mode, "wifi") == 0 && g_fw_config.wifi_ssid[0];
-    if (station_configured) {
-        wifi_config_t station = {0};
-        copy_wifi_field(station.sta.ssid, sizeof(station.sta.ssid),
-                        g_fw_config.wifi_ssid, sizeof(g_fw_config.wifi_ssid));
-        copy_wifi_field(station.sta.password, sizeof(station.sta.password),
-                        g_fw_config.wifi_password, sizeof(g_fw_config.wifi_password));
-        station.sta.threshold.authmode = WIFI_AUTH_OPEN;
-        err = esp_wifi_set_config(WIFI_IF_STA, &station);
-        if (err != ESP_OK) return err;
+    if (s_station_configured) {
+        err = esp_wifi_set_mode(WIFI_MODE_STA);
+        if (err == ESP_OK) err = esp_wifi_set_config(WIFI_IF_STA, station);
+        if (err == ESP_OK) err = esp_wifi_start();
+        if (err == ESP_OK) {
+            s_wifi_started = true;
+            err = esp_wifi_connect();
+        }
+        if (err == ESP_OK) err = schedule_fallback_ap();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "STA startup failed; starting setup AP: %s", esp_err_to_name(err));
+            err = set_setup_ap(INITIAL_AP_SSID);
+        }
+    } else {
+        err = set_setup_ap(INITIAL_AP_SSID);
     }
-    err = esp_wifi_set_mode(WIFI_MODE_STA);
     if (err != ESP_OK) return err;
-    if (!s_wifi_started) {
-        err = esp_wifi_start();
-        if (err != ESP_OK) return err;
-        s_wifi_started = true;
-    }
-    if (strcmp(g_fw_config.mode, "wifi") == 0 && g_fw_config.wifi_ssid[0]) {
-        err = esp_wifi_connect();
-        if (err != ESP_OK) ESP_LOGW(TAG, "Initial Wi-Fi connect request failed: %s", esp_err_to_name(err));
-    }
-
-    esp_err_t web_err = web_server_start();
-    if (web_err == ESP_OK) g_app_runtime.web_available = true;
-    err = schedule_fallback_ap();
-    if (err != ESP_OK) ESP_LOGE(TAG, "Could not create setup AP fallback task");
-    return web_err;
-}
-
-static esp_err_t start_recovery_network(void)
-{
-    esp_err_t err = ensure_wifi_stack(true);
-    if (err != ESP_OK) return err;
-    bool station_configured = g_app_runtime.config_valid &&
-        strcmp(g_fw_config.mode, "wifi") == 0 && g_fw_config.wifi_ssid[0];
-    if (station_configured) {
-        wifi_config_t station = {0};
-        copy_wifi_field(station.sta.ssid, sizeof(station.sta.ssid),
-                        g_fw_config.wifi_ssid, sizeof(g_fw_config.wifi_ssid));
-        copy_wifi_field(station.sta.password, sizeof(station.sta.password),
-                        g_fw_config.wifi_password, sizeof(g_fw_config.wifi_password));
-        station.sta.threshold.authmode = WIFI_AUTH_OPEN;
-        err = esp_wifi_set_config(WIFI_IF_STA, &station);
-        if (err != ESP_OK) return err;
-    }
-    err = esp_wifi_set_mode(WIFI_MODE_STA);
-    if (err != ESP_OK) return err;
-    if (!s_wifi_started) {
-        err = esp_wifi_start();
-        if (err != ESP_OK) return err;
-        s_wifi_started = true;
-    }
-    if (station_configured) {
-        err = esp_wifi_connect();
-        if (err != ESP_OK) ESP_LOGW(TAG, "Recovery Wi-Fi connect request failed: %s", esp_err_to_name(err));
-    }
+    atomic_store(&s_wifi_scan_ready, true);
     err = web_server_start();
-    if (err == ESP_OK) g_app_runtime.web_available = true;
-    esp_err_t ap_err = schedule_fallback_ap();
-    if (ap_err != ESP_OK) ESP_LOGE(TAG, "Could not create recovery AP fallback task");
+    g_app_runtime.web_available = err == ESP_OK;
     return err;
 }
 
@@ -331,56 +278,59 @@ void app_main(void)
         g_app_runtime.config_valid = load_err == ESP_OK;
         if (!g_app_runtime.config_valid) {
             g_app_runtime.reason = load_err == ESP_ERR_NOT_FOUND
-                ? "first startup; initialize over USB or the setup AP"
-                : "configuration missing/invalid; initialize over USB or the setup AP";
+                ? "first startup; initialize over the setup AP"
+                : "configuration missing/invalid; initialize over the setup AP";
         }
     } else {
-        g_app_runtime.reason = "NVS unavailable; automatic erase is disabled; USB maintenance is active";
+        g_app_runtime.reason = "NVS unavailable; automatic erase is disabled";
         ESP_LOGE(TAG, "NVS init failed (%s); preserving flash contents", esp_err_to_name(nvs_err));
     }
 
     g_app_runtime.safe_mode = boot_recovery || !g_app_runtime.config_valid;
     if (boot_recovery) g_app_runtime.reason = "repeated startup failure; safe mode active";
-    esp_err_t maintenance_err = maintenance_start(&g_fw_config);
-    bool maintenance_ready = maintenance_err == ESP_OK;
-    if (!maintenance_ready) {
-        g_app_runtime.reason = "USB maintenance task failed to start";
-        ESP_LOGE(TAG, "USB maintenance could not start: %s", esp_err_to_name(maintenance_err));
+    // Capture the boot configuration before either maintenance transport can edit it.
+    memcpy(s_ap_password, g_fw_config.ap_password, sizeof(s_ap_password));
+    bool configured_boot = g_app_runtime.config_valid && !g_app_runtime.safe_mode;
+    bool modem_required = configured_boot && strcmp(g_fw_config.mode, "cellular") == 0;
+    s_station_configured = configured_boot && strcmp(g_fw_config.mode, "wifi") == 0 &&
+        g_fw_config.wifi_ssid[0];
+    wifi_config_t station = {0};
+    if (s_station_configured) {
+        copy_wifi_field(station.sta.ssid, sizeof(station.sta.ssid),
+                        g_fw_config.wifi_ssid, sizeof(g_fw_config.wifi_ssid));
+        copy_wifi_field(station.sta.password, sizeof(station.sta.password),
+                        g_fw_config.wifi_password, sizeof(g_fw_config.wifi_password));
+    }
+    maintenance_init(&g_fw_config);
+    esp_err_t usb_err = maintenance_usb_start();
+    if (usb_err != ESP_OK) {
+        ESP_LOGE(TAG, "USB maintenance startup failed: %s", esp_err_to_name(usb_err));
     }
 
-    bool network_services_ready = false;
-    bool modem_required = strcmp(g_fw_config.mode, "cellular") == 0;
-    if (g_app_runtime.config_valid && !g_app_runtime.safe_mode) {
-        esp_err_t modem_err = ESP_ERR_NOT_SUPPORTED;
-        if (modem_required) {
-            modem_err = modem_service_start();
-            g_app_runtime.modem_available = modem_err == ESP_OK && modem_service_available();
-        } else {
-            g_app_runtime.modem_available = false;
-            ESP_LOGI(TAG, "Cellular uplink disabled; modem UART is not started");
-        }
-        if (modem_required && !g_app_runtime.modem_available) {
-            g_app_runtime.reason = "cellular service unavailable; USB maintenance remains active";
-            ESP_LOGE(TAG, "Selected cellular mode but modem transport did not start: %s",
-                     esp_err_to_name(modem_err));
-        }
-        esp_err_t net_err = start_wifi_and_web();
-        if (net_err != ESP_OK) {
-            g_app_runtime.reason = "AP/web startup failed; USB maintenance remains active";
-            ESP_LOGE(TAG, "Network service start failed: %s", esp_err_to_name(net_err));
-        } else {
-            network_services_ready = !modem_required || g_app_runtime.modem_available;
-        }
-    } else {
-        ESP_LOGW(TAG, "Starting USB maintenance and delayed Wi-Fi recovery AP");
-        esp_err_t recovery_err = start_recovery_network();
-        if (recovery_err != ESP_OK) {
-            ESP_LOGE(TAG, "Wi-Fi recovery AP unavailable: %s", esp_err_to_name(recovery_err));
+    esp_err_t net_err = start_wifi_and_web(&station);
+    if (net_err != ESP_OK) {
+        g_app_runtime.reason = "network maintenance startup failed";
+        ESP_LOGE(TAG, "Network maintenance startup failed: %s", esp_err_to_name(net_err));
+    }
+
+    if (modem_required) {
+        esp_err_t modem_err = modem_service_start();
+        g_app_runtime.modem_available = modem_err == ESP_OK && modem_service_available();
+        if (!g_app_runtime.modem_available) {
+            g_app_runtime.reason = "cellular service unavailable; network maintenance remains active";
+            ESP_LOGE(TAG, "Cellular transport did not start: %s", esp_err_to_name(modem_err));
         }
     }
 
-    bool services_ready = maintenance_ready && g_app_runtime.config_valid &&
-        !g_app_runtime.safe_mode && network_services_ready;
+    if (net_err == ESP_OK && configured_boot) {
+        for (int elapsed = 0; elapsed < AP_START_DELAY_MS + 2000; elapsed += 100) {
+            if (g_app_runtime.wifi_connected || g_app_runtime.ap_active) break;
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+    }
+    bool services_ready = configured_boot && g_app_runtime.config_valid && !g_app_runtime.safe_mode &&
+        g_app_runtime.web_available && (g_app_runtime.wifi_connected || g_app_runtime.ap_active) &&
+        (!modem_required || g_app_runtime.modem_available);
     bool ota_confirmation_ready = true;
     if (services_ready) {
         const esp_partition_t *running = esp_ota_get_running_partition();
@@ -405,10 +355,9 @@ void app_main(void)
 
     if (services_ready && ota_confirmation_ready) {
         boot_guard_mark_healthy();
-        ESP_LOGI(TAG, "Startup health checks passed; USB maintenance remains available");
+        ESP_LOGI(TAG, "Startup health checks passed; network maintenance is available");
     } else {
-        ESP_LOGW(TAG, "Startup remains unconfirmed; boot-failure guard is retained (usb=%u config=%u safe=%u net=%u)",
-                 maintenance_ready, g_app_runtime.config_valid, g_app_runtime.safe_mode,
-                 network_services_ready);
+        ESP_LOGW(TAG, "Startup remains unconfirmed; boot-failure guard is retained (config=%u safe=%u web=%u)",
+                 g_app_runtime.config_valid, g_app_runtime.safe_mode, g_app_runtime.web_available);
     }
 }

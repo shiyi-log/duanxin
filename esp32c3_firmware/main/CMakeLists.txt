@@ -8,6 +8,7 @@ idf_component_register(
         "modem_service.c"
         "web_server.c"
     INCLUDE_DIRS "."
+    EMBED_FILES "../web/index.html" "../web/style.css" "../web/app.js"
     REQUIRES
         app_update
         esp_event
@@ -19,6 +20,5 @@ idf_component_register(
         json
         lwip
         nvs_flash
-        spiffs
         mbedtls
 )

@@ -1,6 +1,5 @@
 import csv
 from pathlib import Path
-import re
 import unittest
 
 
@@ -27,11 +26,15 @@ class ProjectContractTests(unittest.TestCase):
         self.assertIn("CONFIG_FW_MODEM_TX_GPIO >= 0", modem)
         self.assertIn("CONFIG_FW_MODEM_RX_GPIO >= 0", modem)
 
-    def test_webserial_panel_and_device_routes_are_present(self):
+    def test_device_maintenance_uses_http_and_embedded_assets(self):
         page = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
         script = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
         server = (ROOT / "main" / "web_server.c").read_text(encoding="utf-8")
-        self.assertIn("navigator.serial", script)
+        self.assertNotIn("navigator.serial", script)
+        self.assertIn("/api/maintenance", script)
+        self.assertNotIn("esp_vfs_spiffs_register", server)
+        build = (ROOT / "main" / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn('EMBED_FILES "../web/index.html" "../web/style.css" "../web/app.js"', build)
         self.assertIn("/api/maintenance", server)
         self.assertIn("/api/ota", server)
         self.assertIn("name=\"web_admin_password\"", page)
@@ -39,7 +42,6 @@ class ProjectContractTests(unittest.TestCase):
 
     def test_setup_and_formal_views_keep_pending_product_capabilities_visible(self):
         page = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        script = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
         self.assertIn("SMS-Forwarder-AP", page)
         self.assertIn("ESP32-AP-xxxxxx", page)
         self.assertIn("SMS:factory reset", page)
@@ -48,20 +50,13 @@ class ProjectContractTests(unittest.TestCase):
         self.assertIn("来电提醒", page)
         self.assertIn("Bark", page)
         self.assertIn('id="setup-admin-phone"', page)
-        self.assertIn("短信管理授权号码", page)
-        self.assertIn("请先设置管理员手机号", script)
+        self.assertIn("可选；短信管理尚未接入", page)
 
-    def test_usb_console_has_buffered_io_and_stack_for_configuration_operations(self):
+    def test_application_usb_maintenance_has_a_dedicated_driver(self):
         source = (ROOT / "main" / "maintenance.c").read_text(encoding="utf-8")
-        task = source.split("static void maintenance_task(void *arg)", 1)[1].split(
-            "\nesp_err_t maintenance_start", 1
-        )[0]
-        self.assertIn("static char line[CONSOLE_LINE_SIZE];", task)
-        self.assertIn('xTaskCreate(maintenance_task, "usb_maintenance", 12288,', source)
-        self.assertIn("usb_serial_jtag_driver_install(&usb_config)", source)
-        self.assertIn("usb_config.rx_buffer_size = CONSOLE_LINE_SIZE;", source)
-        self.assertIn("usb_serial_jtag_vfs_use_driver();", source)
         build = (ROOT / "main" / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("maintenance_handle_json", source)
+        self.assertIn("usb_serial_jtag_driver_install", source)
         self.assertIn("esp_driver_usb_serial_jtag", build)
 
 

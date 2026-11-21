@@ -10,7 +10,7 @@ config FW_WEB_ADMIN_PASSWORD
     string "Configuration page administrator password"
     default ""
     help
-        This is separate from the AP password. At least 12 characters are required.
+        This is separate from the AP password. At least 8 characters are required.
 
 config FW_MODEM_UART_NUM
     int "ML307A UART number (-1 disables modem)"

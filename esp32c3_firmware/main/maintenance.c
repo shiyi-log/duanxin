@@ -7,21 +7,26 @@
 
 #include "app_state.h"
 #include "boot_guard.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
-#include "driver/usb_serial_jtag.h"
-#include "driver/usb_serial_jtag_vfs.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "mbedtls/constant_time.h"
 
 #define CONSOLE_LINE_SIZE 4096
 #define LOG_RING_COUNT 48
 #define LOG_LINE_SIZE 192
 
-static const char *TAG = "maintenance";
 static fw_config_t *s_config;
+static StaticSemaphore_t s_request_mutex_storage;
+static SemaphoreHandle_t s_request_mutex;
+static TaskHandle_t s_usb_task;
+static char s_admin_password[sizeof(((fw_config_t *)0)->web_admin_password)];
 static vprintf_like_t s_original_vprintf;
 static portMUX_TYPE s_log_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_log_ring[LOG_RING_COUNT][LOG_LINE_SIZE];
@@ -44,6 +49,36 @@ static int tee_log(const char *format, va_list args)
 
     if (s_original_vprintf) return s_original_vprintf(format, args);
     return vprintf(format, args);
+}
+
+static void update_admin_password(void)
+{
+    memcpy(s_admin_password, s_config->web_admin_password, sizeof(s_admin_password));
+}
+
+void maintenance_init(fw_config_t *config)
+{
+    s_config = config;
+    s_request_mutex = xSemaphoreCreateMutexStatic(&s_request_mutex_storage);
+    update_admin_password();
+    s_original_vprintf = esp_log_set_vprintf(tee_log);
+}
+
+static bool admin_password_matches(const char *supplied)
+{
+    if (!supplied || !s_admin_password[0]) return false;
+    size_t expected_len = strlen(s_admin_password);
+    return strlen(supplied) == expected_len &&
+           mbedtls_ct_memcmp(supplied, s_admin_password, expected_len) == 0;
+}
+
+bool maintenance_admin_password_matches(const char *supplied)
+{
+    if (!s_request_mutex) return false;
+    xSemaphoreTake(s_request_mutex, portMAX_DELAY);
+    bool matches = admin_password_matches(supplied);
+    xSemaphoreGive(s_request_mutex);
+    return matches;
 }
 
 static cJSON *status_json(void)
@@ -120,7 +155,7 @@ static cJSON *error_response(const cJSON *request, const char *message)
     return make_response(request, false, NULL, message);
 }
 
-cJSON *maintenance_handle_json(const cJSON *request)
+static cJSON *handle_json(const cJSON *request)
 {
     if (!cJSON_IsObject(request)) return error_response(request, "request must be a JSON object");
     const cJSON *op_item = cJSON_GetObjectItemCaseSensitive(request, "op");
@@ -158,6 +193,7 @@ cJSON *maintenance_handle_json(const cJSON *request)
     if (strcmp(op, "config.save") == 0) {
         esp_err_t err = config_store_save(s_config);
         if (err != ESP_OK) return error_response(request, "configuration validation or NVS save failed");
+        update_admin_password();
         g_app_runtime.config_valid = true;
         g_app_runtime.safe_mode = false;
         g_app_runtime.reason = "configuration saved; reboot to apply network changes";
@@ -175,6 +211,7 @@ cJSON *maintenance_handle_json(const cJSON *request)
         if (err == ESP_OK) err = config_store_save(&next);
         if (err != ESP_OK) return error_response(request, "import rejected; check fields and required credentials");
         *s_config = next;
+        update_admin_password();
         g_app_runtime.config_valid = true;
         g_app_runtime.safe_mode = false;
         boot_guard_clear();
@@ -189,6 +226,7 @@ cJSON *maintenance_handle_json(const cJSON *request)
         if (!cJSON_IsTrue(confirm)) return error_response(request, "set confirm=true to reset configuration");
         esp_err_t err = config_store_reset(s_config);
         if (err != ESP_OK) return error_response(request, "reset defaults are incomplete; provision credentials then save");
+        update_admin_password();
         g_app_runtime.config_valid = true;
         boot_guard_clear();
         cJSON *data = cJSON_CreateObject();
@@ -232,9 +270,36 @@ cJSON *maintenance_handle_json(const cJSON *request)
     return error_response(request, "unsupported operation");
 }
 
-static void print_response(const cJSON *request, cJSON *response)
+cJSON *maintenance_handle_json(const cJSON *request)
 {
-    (void)request;
+    if (!s_request_mutex) return error_response(request, "maintenance is unavailable");
+    xSemaphoreTake(s_request_mutex, portMAX_DELAY);
+    cJSON *response = handle_json(request);
+    xSemaphoreGive(s_request_mutex);
+    return response;
+}
+
+cJSON *maintenance_handle_web_json(const cJSON *request, const char *password,
+                                   bool on_setup_ap, bool *permitted)
+{
+    *permitted = false;
+    if (!s_request_mutex) return NULL;
+    xSemaphoreTake(s_request_mutex, portMAX_DELAY);
+    const cJSON *op_item = cJSON_GetObjectItemCaseSensitive(request, "op");
+    const char *op = cJSON_IsString(op_item) ? op_item->valuestring : NULL;
+    bool setup = on_setup_ap && op && !g_app_runtime.config_valid &&
+                 g_app_runtime.safe_mode && g_app_runtime.ap_active &&
+                 (strcmp(op, "config.get") == 0 || strcmp(op, "config.set") == 0 ||
+                  strcmp(op, "config.clear") == 0 || strcmp(op, "config.save") == 0 ||
+                  strcmp(op, "wifi.scan") == 0);
+    *permitted = (op && strcmp(op, "status") == 0) || setup || admin_password_matches(password);
+    cJSON *response = *permitted ? handle_json(request) : NULL;
+    xSemaphoreGive(s_request_mutex);
+    return response;
+}
+
+static void print_response(cJSON *response)
+{
     char *text = cJSON_PrintUnformatted(response);
     if (text) {
         printf("@%s\r\n", text);
@@ -267,37 +332,37 @@ static void cli_command(char *line)
     while (len && (line[len - 1] == '\r' || line[len - 1] == '\n' || line[len - 1] == ' ')) line[--len] = '\0';
     if (!len) return;
     if (line[0] == '{') {
-        cJSON *request = cJSON_Parse(line);
+        cJSON *request = cJSON_ParseWithOpts(line, NULL, true);
         if (!request) {
             printf("@{\"v\":1,\"ok\":false,\"error\":\"invalid JSON\"}\r\n");
             return;
         }
-        print_response(request, maintenance_handle_json(request));
+        print_response(maintenance_handle_json(request));
         cJSON_Delete(request);
         return;
     }
     if (strcmp(line, "help") == 0) { cli_help(); return; }
     if (strcmp(line, "status") == 0) {
         cJSON *request = cJSON_Parse("{\"id\":\"cli\",\"op\":\"status\"}");
-        print_response(request, maintenance_handle_json(request));
+        print_response(maintenance_handle_json(request));
         cJSON_Delete(request);
         return;
     }
     if (strcmp(line, "logs") == 0) {
         cJSON *request = cJSON_Parse("{\"id\":\"cli\",\"op\":\"logs\"}");
-        print_response(request, maintenance_handle_json(request));
+        print_response(maintenance_handle_json(request));
         cJSON_Delete(request);
         return;
     }
     if (strcmp(line, "wifi scan") == 0) {
         cJSON *request = cJSON_Parse("{\"id\":\"cli\",\"op\":\"wifi.scan\"}");
-        print_response(request, maintenance_handle_json(request));
+        print_response(maintenance_handle_json(request));
         cJSON_Delete(request);
         return;
     }
     if (strcmp(line, "config show") == 0) {
         cJSON *request = cJSON_Parse("{\"id\":\"cli\",\"op\":\"config.get\"}");
-        print_response(request, maintenance_handle_json(request));
+        print_response(maintenance_handle_json(request));
         cJSON_Delete(request);
         return;
     }
@@ -311,19 +376,19 @@ static void cli_command(char *line)
         cJSON_AddStringToObject(request, "op", "config.set");
         cJSON_AddStringToObject(request, "key", key);
         cJSON_AddStringToObject(request, "value", value);
-        print_response(request, maintenance_handle_json(request));
+        print_response(maintenance_handle_json(request));
         cJSON_Delete(request);
         return;
     }
     if (strcmp(line, "config save") == 0) {
         cJSON *request = cJSON_Parse("{\"id\":\"cli\",\"op\":\"config.save\"}");
-        print_response(request, maintenance_handle_json(request));
+        print_response(maintenance_handle_json(request));
         cJSON_Delete(request);
         return;
     }
     if (strcmp(line, "config reset confirm") == 0) {
         cJSON *request = cJSON_Parse("{\"id\":\"cli\",\"op\":\"config.reset\",\"confirm\":true}");
-        print_response(request, maintenance_handle_json(request));
+        print_response(maintenance_handle_json(request));
         cJSON_Delete(request);
         return;
     }
@@ -331,7 +396,7 @@ static void cli_command(char *line)
         const char *op = strcmp(line, "ota status") == 0 ? "ota.status" : "ota.rollback";
         cJSON *request = cJSON_CreateObject();
         cJSON_AddStringToObject(request, "op", op);
-        print_response(request, maintenance_handle_json(request));
+        print_response(maintenance_handle_json(request));
         cJSON_Delete(request);
         return;
     }
@@ -339,7 +404,7 @@ static void cli_command(char *line)
         const char *op = strcmp(line, "reboot") == 0 ? "reboot" : "recovery.clear";
         cJSON *request = cJSON_CreateObject();
         cJSON_AddStringToObject(request, "op", op);
-        print_response(request, maintenance_handle_json(request));
+        print_response(maintenance_handle_json(request));
         cJSON_Delete(request);
         return;
     }
@@ -350,36 +415,55 @@ static void maintenance_task(void *arg)
 {
     (void)arg;
     static char line[CONSOLE_LINE_SIZE];
+    uint8_t chunk[64];
+    size_t used = 0;
+    bool discarded = false;
     printf("\r\nWIFI Forwarder maintenance console ready. Type help.\r\n");
     while (true) {
-        if (!fgets(line, sizeof(line), stdin)) {
-            vTaskDelay(pdMS_TO_TICKS(25));
-            continue;
+        int count = usb_serial_jtag_read_bytes(chunk, sizeof(chunk), portMAX_DELAY);
+        for (int i = 0; i < count; ++i) {
+            unsigned char value = chunk[i];
+            if (value == '\r' || value == '\n') {
+                if (discarded) {
+                    print_response(error_response(NULL, "invalid or oversized input line"));
+                } else if (used) {
+                    line[used] = '\0';
+                    cli_command(line);
+                }
+                memset(line, 0, used);
+                used = 0;
+                discarded = false;
+            } else if (!discarded) {
+                if (value == '\b' || value == 127) {
+                    if (used) line[--used] = '\0';
+                } else if (value == '\0' || used == sizeof(line) - 1) {
+                    discarded = true;
+                } else {
+                    line[used++] = (char)value;
+                }
+            }
         }
-        cli_command(line);
     }
 }
 
-esp_err_t maintenance_start(fw_config_t *config)
+esp_err_t maintenance_usb_start(void)
 {
-    if (!config) return ESP_ERR_INVALID_ARG;
-
-    if (!usb_serial_jtag_is_driver_installed()) {
+    if (!s_request_mutex) return ESP_ERR_INVALID_STATE;
+    if (s_usb_task) return ESP_OK;
+    bool install = !usb_serial_jtag_is_driver_installed();
+    if (install) {
         usb_serial_jtag_driver_config_t usb_config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
         usb_config.rx_buffer_size = CONSOLE_LINE_SIZE;
         usb_config.tx_buffer_size = 2048;
         esp_err_t err = usb_serial_jtag_driver_install(&usb_config);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "Could not install buffered USB Serial/JTAG driver: %s",
-                     esp_err_to_name(err));
-            return err;
-        }
+        if (err != ESP_OK) return err;
     }
     usb_serial_jtag_vfs_use_driver();
-
-    s_config = config;
-    s_original_vprintf = esp_log_set_vprintf(tee_log);
-    if (xTaskCreate(maintenance_task, "usb_maintenance", 12288, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(maintenance_task, "usb_maintenance", 12288, NULL, 4, &s_usb_task) != pdPASS) {
+        if (install) {
+            usb_serial_jtag_vfs_use_nonblocking();
+            usb_serial_jtag_driver_uninstall();
+        }
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

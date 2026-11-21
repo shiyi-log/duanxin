@@ -8,38 +8,22 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
-#include "esp_spiffs.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
-#include "mbedtls/constant_time.h"
 #include "maintenance.h"
 
-#define WEB_ROOT_FILE "/spiffs/index.html"
 #define API_BODY_LIMIT 8192
 
 static const char *TAG = "web";
 static httpd_handle_t s_server;
 
-static bool authorized(httpd_req_t *request)
+static bool read_admin_password(httpd_req_t *request, char *buffer, size_t size)
 {
-    char supplied[96] = {0};
-    const char *expected = g_fw_config.web_admin_password;
-    if (!expected[0] || strlen(expected) >= sizeof(supplied)) return false;
-    if (httpd_req_get_hdr_value_len(request, "X-Admin-Password") >= sizeof(supplied)) return false;
-    if (httpd_req_get_hdr_value_str(request, "X-Admin-Password", supplied, sizeof(supplied)) != ESP_OK) return false;
-    size_t supplied_len = strlen(supplied);
-    size_t expected_len = strlen(expected);
-    return supplied_len == expected_len && mbedtls_ct_memcmp(supplied, expected, expected_len) == 0;
-}
-
-static bool recovery_setup_operation(const cJSON *op)
-{
-    if (!cJSON_IsString(op) || !op->valuestring) return false;
-    return strcmp(op->valuestring, "config.get") == 0 ||
-           strcmp(op->valuestring, "config.set") == 0 ||
-           strcmp(op->valuestring, "config.clear") == 0 ||
-           strcmp(op->valuestring, "config.save") == 0 ||
-           strcmp(op->valuestring, "wifi.scan") == 0;
+    return httpd_req_get_hdr_value_len(request, "X-Admin-Password") < size &&
+           httpd_req_get_hdr_value_str(request, "X-Admin-Password", buffer, size) == ESP_OK;
 }
 
 static bool recovery_client_on_device_ap(httpd_req_t *request)
@@ -65,6 +49,20 @@ static bool recovery_client_on_device_ap(httpd_req_t *request)
         return false;
     }
 
+    struct sockaddr_storage local = {0};
+    socklen_t local_size = sizeof(local);
+    if (getsockname(fd, (struct sockaddr *)&local, &local_size) != 0) return false;
+    uint32_t local_addr;
+    if (local.ss_family == AF_INET) {
+        local_addr = ((const struct sockaddr_in *)&local)->sin_addr.s_addr;
+    } else if (local.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *local6 = (const struct sockaddr_in6 *)&local;
+        if (!IN6_IS_ADDR_V4MAPPED(&local6->sin6_addr)) return false;
+        memcpy(&local_addr, &local6->sin6_addr.s6_addr[12], sizeof(local_addr));
+    } else {
+        return false;
+    }
+    if (ntohl(local_addr) != 0xC0A80401u) return false;
     uint32_t peer_host = ntohl(peer_addr);
     bool on_device_ap = (peer_host & 0xFFFFFF00u) == 0xC0A80400u;
     ESP_LOGD(TAG, "Recovery AP peer=%08lx allowed=%d",
@@ -102,52 +100,36 @@ static char *read_request_body(httpd_req_t *request, size_t limit)
     return body;
 }
 
-static esp_err_t index_handler(httpd_req_t *request)
-{
-    FILE *file = fopen(WEB_ROOT_FILE, "rb");
-    if (!file) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "configuration page unavailable");
-    httpd_resp_set_type(request, "text/html; charset=utf-8");
-    char buffer[1024];
-    size_t count;
-    while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0) {
-        if (httpd_resp_send_chunk(request, buffer, count) != ESP_OK) {
-            fclose(file);
-            httpd_resp_sendstr_chunk(request, NULL);
-            return ESP_FAIL;
-        }
-    }
-    fclose(file);
-    return httpd_resp_send_chunk(request, NULL, 0);
-}
+extern const char index_html_start[] asm("_binary_index_html_start");
+extern const char index_html_end[] asm("_binary_index_html_end");
+extern const char style_css_start[] asm("_binary_style_css_start");
+extern const char style_css_end[] asm("_binary_style_css_end");
+extern const char app_js_start[] asm("_binary_app_js_start");
+extern const char app_js_end[] asm("_binary_app_js_end");
 
 static esp_err_t asset_handler(httpd_req_t *request)
 {
-    const char *path = NULL;
-    const char *content_type = NULL;
-    if (strcmp(request->uri, "/style.css") == 0) {
-        path = "/spiffs/style.css";
+    const char *start;
+    const char *end;
+    const char *content_type;
+    if (strcmp(request->uri, "/") == 0) {
+        start = index_html_start;
+        end = index_html_end;
+        content_type = "text/html; charset=utf-8";
+    } else if (strcmp(request->uri, "/style.css") == 0) {
+        start = style_css_start;
+        end = style_css_end;
         content_type = "text/css; charset=utf-8";
     } else if (strcmp(request->uri, "/app.js") == 0) {
-        path = "/spiffs/app.js";
+        start = app_js_start;
+        end = app_js_end;
         content_type = "application/javascript; charset=utf-8";
     } else {
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "asset not found");
     }
-
-    FILE *file = fopen(path, "rb");
-    if (!file) return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "asset unavailable");
     httpd_resp_set_type(request, content_type);
-    char buffer[1024];
-    size_t count;
-    while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0) {
-        if (httpd_resp_send_chunk(request, buffer, count) != ESP_OK) {
-            fclose(file);
-            httpd_resp_sendstr_chunk(request, NULL);
-            return ESP_FAIL;
-        }
-    }
-    fclose(file);
-    return httpd_resp_send_chunk(request, NULL, 0);
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    return httpd_resp_send(request, start, end - start);
 }
 
 static esp_err_t maintenance_handler(httpd_req_t *request)
@@ -157,22 +139,25 @@ static esp_err_t maintenance_handler(httpd_req_t *request)
     cJSON *input = cJSON_Parse(body);
     free(body);
     if (!input) return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "invalid JSON");
-    const cJSON *op = cJSON_GetObjectItemCaseSensitive(input, "op");
-    bool is_status = cJSON_IsString(op) && strcmp(op->valuestring, "status") == 0;
-    bool recovery_setup = g_app_runtime.safe_mode && g_app_runtime.ap_active &&
-                          recovery_setup_operation(op) && recovery_client_on_device_ap(request);
-    if (!is_status && !authorized(request) && !recovery_setup) {
-        cJSON_Delete(input);
+    char supplied[96];
+    const char *password = read_admin_password(request, supplied, sizeof(supplied)) ? supplied : NULL;
+    bool permitted;
+    cJSON *response = maintenance_handle_web_json(input, password,
+        recovery_client_on_device_ap(request), &permitted);
+    cJSON_Delete(input);
+    if (!permitted) {
         return httpd_resp_send_err(request, HTTPD_401_UNAUTHORIZED, "administrator password required");
     }
-    cJSON *response = maintenance_handle_json(input);
-    cJSON_Delete(input);
     return send_json(request, response);
 }
 
 static esp_err_t ota_handler(httpd_req_t *request)
 {
-    if (!authorized(request)) return httpd_resp_send_err(request, HTTPD_401_UNAUTHORIZED, "administrator password required");
+    char supplied[96];
+    if (!read_admin_password(request, supplied, sizeof(supplied)) ||
+        !maintenance_admin_password_matches(supplied)) {
+        return httpd_resp_send_err(request, HTTPD_401_UNAUTHORIZED, "administrator password required");
+    }
     if (request->content_len < 4096 || request->content_len > 0x140000) {
         return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "firmware image size is invalid");
     }
@@ -216,25 +201,13 @@ static esp_err_t ota_handler(httpd_req_t *request)
 
 esp_err_t web_server_start(void)
 {
-    esp_vfs_spiffs_conf_t fs_conf = {
-        .base_path = "/spiffs",
-        .partition_label = "storage",
-        .max_files = 5,
-        .format_if_mount_failed = false,
-    };
-    esp_err_t err = esp_vfs_spiffs_register(&fs_conf);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "SPIFFS mount failed; USB maintenance remains available (%s)", esp_err_to_name(err));
-        return err;
-    }
-
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 8;
     config.stack_size = 7168;
-    err = httpd_start(&s_server, &config);
+    esp_err_t err = httpd_start(&s_server, &config);
     if (err != ESP_OK) return err;
 
-    httpd_uri_t index = {.uri = "/", .method = HTTP_GET, .handler = index_handler};
+    httpd_uri_t index = {.uri = "/", .method = HTTP_GET, .handler = asset_handler};
     httpd_uri_t style = {.uri = "/style.css", .method = HTTP_GET, .handler = asset_handler};
     httpd_uri_t script = {.uri = "/app.js", .method = HTTP_GET, .handler = asset_handler};
     httpd_uri_t api = {.uri = "/api/maintenance", .method = HTTP_POST, .handler = maintenance_handler};

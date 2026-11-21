@@ -56,7 +56,7 @@ function makeHarness({ports = [], requestPort, onWrite, hostname = "localhost", 
     return elements.get(selector);
   }
 
-  const script = fs.readFileSync(path.join(__dirname, "..", "web", "app.js"), "utf8");
+  const script = fs.readFileSync(path.join(__dirname, "..", "tools", "usb_panel", "static", "app.js"), "utf8");
   const context = {
     document: {
       querySelector: element,
@@ -430,9 +430,9 @@ test("setup wizard rejects incomplete credentials before sending any configurati
   assert.match(harness.elements.get("#notice").textContent, /8 至 63 位/);
 
   harness.element("#setup-ap-password").value = "safe-pass-123";
-  harness.element("#setup-admin-password").value = "too-short";
+  harness.element("#setup-admin-password").value = "1234567";
   await submit();
-  assert.match(harness.elements.get("#notice").textContent, /至少 12 位/);
+  assert.match(harness.elements.get("#notice").textContent, /至少 8 位/);
   assert.equal(operations.includes("config.set"), false);
   assert.equal(operations.includes("config.save"), false);
 });
@@ -508,7 +508,7 @@ test("confirmed setup sends the expected mock configuration and enters managemen
   await harness.listeners.get("#wizard-next:click")();
   harness.element("#setup-admin-phone").value = "13800138000";
   harness.element("#setup-ap-password").value = "test-ap-password-123";
-  harness.element("#setup-admin-password").value = "test-web-admin-password";
+  harness.element("#setup-admin-password").value = "12345678";
   harness.element("#setup-confirm").checked = true;
 
   await harness.listeners.get("#setup-save:click")();
@@ -520,7 +520,7 @@ test("confirmed setup sends the expected mock configuration and enters managemen
     ["wifi2_ssid", ""],
     ["admin_phone", "13800138000"],
     ["ap_password", "test-ap-password-123"],
-    ["web_admin_password", "test-web-admin-password"],
+    ["web_admin_password", "12345678"],
   ]);
   assert.equal(operations.filter(request => request.op === "config.save").length, 1);
   assert.equal(saved, true);

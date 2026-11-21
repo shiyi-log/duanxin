@@ -45,8 +45,8 @@ bool fw_config_validate(const fw_config_t *config, char *reason, size_t reason_s
         set_reason(reason, reason_size, "Wi-Fi SSID/password exceeds supported length");
         return false;
     }
-    if (strlen(config->web_admin_password) < 12) {
-        set_reason(reason, reason_size, "set a web administrator password with at least 12 characters");
+    if (strlen(config->web_admin_password) < 8) {
+        set_reason(reason, reason_size, "set a web administrator password with at least 8 characters");
         return false;
     }
     if (config->heartbeat_sec < 60 || config->heartbeat_sec > 604800 ||

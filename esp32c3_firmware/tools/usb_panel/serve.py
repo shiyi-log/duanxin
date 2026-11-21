@@ -4,7 +4,7 @@ import argparse
 import os
 
 
-WEB_ROOT = Path(__file__).resolve().parents[2] / "web"
+WEB_ROOT = Path(__file__).resolve().parent / "static"
 
 
 class LocalhostOnlyServer(ThreadingHTTPServer):
@@ -17,7 +17,7 @@ def main():
     args = parser.parse_args()
     os.chdir(WEB_ROOT)
     server = LocalhostOnlyServer(("127.0.0.1", args.port), SimpleHTTPRequestHandler)
-    print(f"USB panel ready: http://127.0.0.1:{args.port}/")
+    print(f"USB panel ready: http://127.0.0.1:{server.server_port}/", flush=True)
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()
