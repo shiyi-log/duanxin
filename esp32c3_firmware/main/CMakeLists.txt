@@ -6,6 +6,7 @@ idf_component_register(
         "fw_config.c"
         "maintenance.c"
         "modem_service.c"
+        "notification_service.c"
         "web_server.c"
     INCLUDE_DIRS "."
     EMBED_FILES "../web/index.html" "../web/style.css" "../web/app.js"
@@ -15,6 +16,7 @@ idf_component_register(
         esp_driver_uart
         esp_driver_usb_serial_jtag
         esp_http_server
+        esp_http_client
         esp_netif
         esp_wifi
         json

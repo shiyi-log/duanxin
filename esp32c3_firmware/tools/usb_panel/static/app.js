@@ -536,6 +536,34 @@
     setNotice(`配置已保存 · 第 ${saved.generation} 代。重启后应用网络变更。`);
   }
 
+  async function sendNotificationTest() {
+    const title = $("#notification-test-title").value.trim();
+    const body = $("#notification-test-body").value.trim();
+    if (new TextEncoder().encode(title).length >= 128) throw new Error("测试通知标题不能超过 127 字节。");
+    if (new TextEncoder().encode(body).length >= 1024) throw new Error("测试通知正文不能超过 1023 字节。");
+    const payload = {op: "notify.test"};
+    if (title) payload.title = title;
+    if (body) payload.body = body;
+    const result = await request(payload);
+    const providers = Array.isArray(result?.providers) ? result.providers : [];
+    const successfulProviders = providers.filter(provider => provider && provider.ok && provider.provider).map(provider => provider.provider);
+    const failedProviders = providers.filter(provider => !provider || !provider.ok).map(provider => {
+      const name = provider?.provider || "未知渠道";
+      return provider?.status_code ? `${name}（HTTP ${provider.status_code}）` : name;
+    });
+    const configured = Number.isFinite(result?.configured) ? result.configured : providers.length;
+    const succeeded = Number.isFinite(result?.succeeded) ? result.succeeded : successfulProviders.length;
+    if (result?.sent === false || succeeded < configured) {
+      const details = [
+        successfulProviders.length ? `成功：${successfulProviders.join("、")}` : "",
+        failedProviders.length ? `失败：${failedProviders.join("、")}` : "",
+      ].filter(Boolean).join("；");
+      setNotice(`测试通知部分成功 · ${succeeded}/${configured} 个渠道${details ? ` · ${details}` : ""}`, true);
+      return;
+    }
+    setNotice(`测试通知已发送${successfulProviders.length ? ` · ${successfulProviders.join("、")}` : ""}`);
+  }
+
   async function exportConfig() {
     const data = await request({op: "config.export"});
     const blob = new Blob([JSON.stringify(data, null, 2)], {type: "application/json"});
@@ -588,6 +616,13 @@
   $("#setup-save").addEventListener("click", () => saveSetup().catch(error => setNotice(error.message, true)));
   $("#reinitialize-button").addEventListener("click", () => showInitialization("重新配置设备，不会清除现有设置"));
   $("#save-button").addEventListener("click", () => saveConfig().catch(error => setNotice(error.message, true)));
+  $("#notification-test-button").addEventListener("click", async () => {
+    const button = $("#notification-test-button");
+    button.disabled = true;
+    try { await sendNotificationTest(); }
+    catch (error) { setNotice(`测试通知失败：${error.message}`, true); }
+    finally { button.disabled = false; }
+  });
   $("#export-button").addEventListener("click", () => exportConfig().catch(error => setNotice(error.message, true)));
   $("#logs-button").addEventListener("click", () => loadLogs().catch(error => setNotice(error.message, true)));
   $("#reboot-button").addEventListener("click", async () => {

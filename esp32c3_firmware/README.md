@@ -9,7 +9,7 @@
 - 已配置的设备正常启动时先连主 Wi-Fi，获得 IP 后从局域网打开设备网页。启动后约 10 秒仍未连通时开启配网热点；连接成功后关闭热点。运行中失去上游 Wi-Fi 时，会尝试重连并开启 `ESP32-AP-xxxxxx`。
 - 连续启动失败时，进入安全模式并保留恢复热点。配置仍有效时，需使用现有管理员密码管理。网页资源内嵌在应用镜像里，随应用一起更新；系统不需要单独的 SPIFFS 镜像来提供配置页面。
 - 配置使用带版本和 CRC 的 NVS 双槽保存，启动不会自动擦除 NVS。认证 OTA 写入备用应用分区，新版本启动后通过健康检查才确认。
-- ML307A UART 默认关闭，短信和通知尚未接入。当前尚未验证开发板 UART 引脚、控制引脚和波特率。
+- ML307A UART 默认关闭，短信/来电事件尚未接入。PushPlus、Gotify 和 Telegram 支持通过管理页面或 USB 面板发送测试通知；当前尚未验证开发板 UART 引脚、控制引脚和波特率。
 
 网页服务启动且配网热点或上游 Wi-Fi 可用后，可以通过网页管理；应用 USB 控制台仍可使用。网络启动失败或运行中断线时，可直接用 USB 排查或修复配置。芯片的 ROM USB 下载模式独立于应用维护控制台。
 
@@ -72,7 +72,15 @@ ESP32_PLAYWRIGHT_MODULE="$pw_tmp/node_modules/playwright" node --test tests/netw
 
 ## 网页维护接口
 
-设备通过 `POST /api/maintenance` 接收 JSON 请求，例如 `{"v":1,"id":"1","op":"status"}`；响应回传请求的 `id`。支持查询状态和日志、扫描 Wi-Fi、修改或导入导出配置、检查或回滚 OTA 和重启。上传应用镜像使用管理员认证的 `POST /api/ota`。
+设备通过 `POST /api/maintenance` 接收 JSON 请求，例如 `{"v":1,"id":"1","op":"status"}`；响应回传请求的 `id`。支持查询状态和日志、扫描 Wi-Fi、修改或导入导出配置、发送测试通知、检查或回滚 OTA 和重启。上传应用镜像使用管理员认证的 `POST /api/ota`。
+
+通知配置保存后，可以发送一次手动测试消息。网络管理页仍需管理员密码，USB 面板通过实体串口维护入口执行且不额外要求网页管理员密码：
+
+```json
+{"v":1,"id":"notify-1","op":"notify.test","title":"设备测试","body":"来自 ESP32-C3 的测试通知"}
+```
+
+标题和正文可省略，固件会使用默认测试内容。当前 `notify.test` 会尝试已配置的 PushPlus、Gotify 和 Telegram 通道，并返回通道名称、成功数、HTTP 状态及不含密钥的错误信息；即使所有通道发送失败，也会返回逐通道结果供界面展示。Token 不会进入应用日志或响应。HTTPS 使用 ESP-IDF certificate bundle 校验证书链和签名；当前未启用证书有效期日期校验。若后续启用 `CONFIG_MBEDTLS_HAVE_TIME_DATE`，必须先在联网后完成 SNTP 时间同步，再发送 HTTPS 请求。短信、来电及心跳等业务事件尚未自动触发通知。
 
 日后需要验证实体设备时，可以从已连接设备配网热点的电脑设置 `ESP32_TEST_BASE_URL=http://192.168.4.1`，再运行 `python3 -m unittest discover -s tests -p 'test_live_device_http.py'`。这组测试检查页面资源、状态和配置脱敏、扫描及未授权拒绝；不会保存配置、重启设备或烧录。
 

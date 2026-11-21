@@ -90,6 +90,16 @@ static size_t string_fields(fw_config_t *config, string_field_t *fields)
         {"telegram_chat_id", config->telegram_chat_id, sizeof(config->telegram_chat_id), false},
         {"server_url", config->server_url, sizeof(config->server_url), false},
         {"server_token", config->server_token, sizeof(config->server_token), true},
+        {"feishu_webhook_url", config->feishu_webhook_url, sizeof(config->feishu_webhook_url), true},
+        {"feishu_sign_secret", config->feishu_sign_secret, sizeof(config->feishu_sign_secret), true},
+        {"dingtalk_webhook_url", config->dingtalk_webhook_url, sizeof(config->dingtalk_webhook_url), true},
+        {"dingtalk_sign_secret", config->dingtalk_sign_secret, sizeof(config->dingtalk_sign_secret), true},
+        {"wecom_webhook_url", config->wecom_webhook_url, sizeof(config->wecom_webhook_url), true},
+        {"bark_url", config->bark_url, sizeof(config->bark_url), false},
+        {"bark_device_key", config->bark_device_key, sizeof(config->bark_device_key), true},
+        {"serverchan_url", config->serverchan_url, sizeof(config->serverchan_url), true},
+        {"custom_webhook_url", config->custom_webhook_url, sizeof(config->custom_webhook_url), true},
+        {"custom_webhook_token", config->custom_webhook_token, sizeof(config->custom_webhook_token), true},
     };
     memcpy(fields, source, sizeof(source));
     return sizeof(source) / sizeof(source[0]);
@@ -113,7 +123,7 @@ esp_err_t fw_config_set(fw_config_t *config, const char *key, const char *value)
         else config->keepalive_sec = (uint32_t)number;
         return ESP_OK;
     }
-    string_field_t fields[24];
+    string_field_t fields[34];
     size_t count = string_fields(config, fields);
     for (size_t i = 0; i < count; ++i) {
         if (strcmp(key, fields[i].key) != 0) continue;
@@ -130,7 +140,7 @@ cJSON *fw_config_to_json(const fw_config_t *config, bool include_secrets)
     cJSON *root = cJSON_CreateObject();
     if (!root) return NULL;
     fw_config_t copy = *config;
-    string_field_t fields[24];
+    string_field_t fields[34];
     size_t count = string_fields(&copy, fields);
     for (size_t i = 0; i < count; ++i) {
         if (fields[i].secret && !include_secrets) {
@@ -152,7 +162,7 @@ esp_err_t fw_config_from_json(fw_config_t *config, const cJSON *root)
 {
     if (!cJSON_IsObject(root)) return ESP_ERR_INVALID_ARG;
     fw_config_t next = *config;
-    string_field_t fields[24];
+    string_field_t fields[34];
     size_t count = string_fields(&next, fields);
     for (size_t i = 0; i < count; ++i) {
         const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, fields[i].key);

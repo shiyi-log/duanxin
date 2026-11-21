@@ -17,6 +17,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mbedtls/constant_time.h"
+#include "notification_service.h"
 
 #define CONSOLE_LINE_SIZE 4096
 #define LOG_RING_COUNT 48
@@ -155,6 +156,31 @@ static cJSON *error_response(const cJSON *request, const char *message)
     return make_response(request, false, NULL, message);
 }
 
+static bool is_notify_test_request(const cJSON *request)
+{
+    const cJSON *op = cJSON_GetObjectItemCaseSensitive(request, "op");
+    return cJSON_IsString(op) && op->valuestring && strcmp(op->valuestring, "notify.test") == 0;
+}
+
+static cJSON *notify_test_response(const cJSON *request, const fw_config_t *config)
+{
+    const cJSON *title_item = cJSON_GetObjectItemCaseSensitive(request, "title");
+    const cJSON *body_item = cJSON_GetObjectItemCaseSensitive(request, "body");
+    const char *title = cJSON_IsString(title_item) ? title_item->valuestring : "ESP32 通知测试";
+    const char *body = cJSON_IsString(body_item) ? body_item->valuestring : "ESP32 通知通道测试消息";
+    cJSON *data = NULL;
+    esp_err_t err = notification_service_send(config, title, body, &data);
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
+        cJSON_Delete(data);
+        return error_response(request, "notification test could not be completed");
+    }
+    if (!data) return error_response(request, "unable to build notification result");
+    if (err == ESP_ERR_NOT_FOUND) {
+        return make_response(request, false, data, "no notification provider configured");
+    }
+    return make_response(request, true, data, NULL);
+}
+
 static cJSON *handle_json(const cJSON *request)
 {
     if (!cJSON_IsObject(request)) return error_response(request, "request must be a JSON object");
@@ -273,6 +299,13 @@ static cJSON *handle_json(const cJSON *request)
 cJSON *maintenance_handle_json(const cJSON *request)
 {
     if (!s_request_mutex) return error_response(request, "maintenance is unavailable");
+    if (is_notify_test_request(request)) {
+        fw_config_t snapshot;
+        xSemaphoreTake(s_request_mutex, portMAX_DELAY);
+        snapshot = *s_config;
+        xSemaphoreGive(s_request_mutex);
+        return notify_test_response(request, &snapshot);
+    }
     xSemaphoreTake(s_request_mutex, portMAX_DELAY);
     cJSON *response = handle_json(request);
     xSemaphoreGive(s_request_mutex);
@@ -285,6 +318,14 @@ cJSON *maintenance_handle_web_json(const cJSON *request, const char *password,
     *permitted = false;
     if (!s_request_mutex) return NULL;
     xSemaphoreTake(s_request_mutex, portMAX_DELAY);
+    if (is_notify_test_request(request)) {
+        bool allowed = admin_password_matches(password);
+        fw_config_t snapshot;
+        if (allowed) snapshot = *s_config;
+        xSemaphoreGive(s_request_mutex);
+        *permitted = allowed;
+        return allowed ? notify_test_response(request, &snapshot) : NULL;
+    }
     const cJSON *op_item = cJSON_GetObjectItemCaseSensitive(request, "op");
     const char *op = cJSON_IsString(op_item) ? op_item->valuestring : NULL;
     bool setup = on_setup_ap && op && !g_app_runtime.config_valid &&

@@ -174,36 +174,102 @@
                   <label class="field"><span>设备备注</span><input name="note" maxlength="95"></label>
                   <label class="field"><span>心跳间隔（秒）</span><input name="heartbeat_sec" type="number" min="60" max="604800"></label>
                   <label class="field"><span>流量保活间隔（秒）</span><input name="keepalive_sec" type="number" min="300" max="2592000"></label>
-                  <label class="field"><span>SMTP 服务器</span><input name="smtp_host" maxlength="127"></label>
-                  <label class="field"><span>SMTP 端口</span><input name="smtp_port" inputmode="numeric" maxlength="7"></label>
-                  <label class="field"><span>SMTP 用户</span><input name="smtp_user" maxlength="95"></label>
-                  <label class="field secret"><span>SMTP 密码</span><input name="smtp_password" type="password" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="smtp_password"> 清除已保存密码</span></label>
-                  <label class="field"><span>SMTP 收件地址</span><input name="smtp_to" maxlength="127"></label>
-                  <label class="field secret"><span>PushPlus Token</span><input name="pushplus_token" type="password" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="pushplus_token"> 清除已保存密钥</span></label>
-                  <label class="field"><span>Gotify 地址</span><input name="gotify_url" maxlength="191"></label>
-                  <label class="field secret"><span>Gotify Token</span><input name="gotify_token" type="password" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="gotify_token"> 清除已保存密钥</span></label>
-                  <label class="field secret"><span>Telegram Bot Token</span><input name="telegram_bot_token" type="password" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="telegram_bot_token"> 清除已保存密钥</span></label>
-                  <label class="field"><span>Telegram Chat ID</span><input name="telegram_chat_id" maxlength="63"></label>
-                  <label class="field"><span>自定义推送服务器</span><input name="server_url" maxlength="191"></label>
-                  <label class="field secret"><span>推送服务器 Token</span><input name="server_token" type="password" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="server_token"> 清除已保存密钥</span></label>
                   <label class="field secret"><span>网页管理员密码</span><input name="web_admin_password" type="password" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="web_admin_password"> 清除已保存密码</span></label>
                 </div>
-                <div class="feature-status">
-                  <strong>短信与通知能力</strong>
-                  <p>管理员手机号、设备手机号、双路 Wi-Fi、心跳与保活间隔可保存到配置。短信/来电服务和推送发送器尚未在当前固件中实现或验证，相关能力在接入前保持停用。</p>
-                  <div class="feature-tags"><span>WIFI 模式</span><span>4G 模式 · 待硬件验证</span><span>MIX 模式 · 待实现</span><span>来电提醒 · 待接入</span><span>短信限额 · 待接入</span><span>定期流量消耗 · 待接入</span><span>心跳参数</span><span>双路 Wi-Fi</span></div>
-                  <div class="sms-command-block">
-                    <strong>管理员短信指令 · 固件待接入</strong>
-                    <span class="helper-text compact">启用后仅接受已设置的管理员手机号发送的指令。当前版本不会处理这些短信。</span>
-                    <div class="command-table" role="table" aria-label="短信指令">
-                      <div class="command-row command-head" role="row"><span>指令</span><span>含义</span><span>状态</span></div>
-                      <div class="command-row" role="row"><code>SMS:factory reset</code><span>恢复出厂设置</span><span>待接入</span></div>
-                      <div class="command-row" role="row"><code>SMS:reset</code><span>设备复位</span><span>待接入</span></div>
-                      <div class="command-row" role="row"><code>SMS:get ip</code><span>获取设备 IP 地址</span><span>待接入</span></div>
-                    </div>
-                    <p class="helper-text compact">短信发送限额目标：开机 10 分钟内最多 3 条，每小时最多 10 条。当前固件尚未实现短信发送。</p>
+                <div class="notification-settings">
+                  <div class="notification-overview">
+                    <div><strong>通知渠道</strong><p>配置状态来自设备已保存设置。密钥留空会保留原值，勾选清除后再保存才会删除。</p></div>
+                    <span id="notification-configured-count" class="notification-count" aria-live="polite">等待读取配置</span>
                   </div>
-                  <div class="channel-list"><span>飞书群</span><span>钉钉群</span><span>企业微信群</span><span>QQ 邮箱</span><span>自定义</span><span>Telegram Bot</span><span>Bark</span><span>PushPlus</span><span>Server 酱</span><span>Gotify</span></div>
+                  <div class="notification-channel-list" aria-label="通知渠道配置">
+                    <details class="notification-channel" data-notification-channel="feishu">
+                      <summary><span class="notification-channel-name">飞书群机器人</span><span class="notification-status" data-notification-status="feishu" data-state="unknown">未读取</span></summary>
+                      <div class="notification-channel-fields">
+                        <label class="field secret"><span>Webhook 地址</span><input name="feishu_webhook_url" type="password" maxlength="191" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="feishu_webhook_url"> 清除已保存地址</span></label>
+                      </div>
+                    </details>
+                    <details class="notification-channel" data-notification-channel="dingtalk">
+                      <summary><span class="notification-channel-name">钉钉群机器人</span><span class="notification-status" data-notification-status="dingtalk" data-state="unknown">未读取</span></summary>
+                      <div class="notification-channel-fields">
+                        <label class="field secret"><span>Webhook 地址</span><input name="dingtalk_webhook_url" type="password" maxlength="191" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="dingtalk_webhook_url"> 清除已保存地址</span></label>
+                      </div>
+                    </details>
+                    <details class="notification-channel" data-notification-channel="wecom">
+                      <summary><span class="notification-channel-name">企业微信群机器人</span><span class="notification-status" data-notification-status="wecom" data-state="unknown">未读取</span></summary>
+                      <div class="notification-channel-fields">
+                        <label class="field secret"><span>Webhook 地址</span><input name="wecom_webhook_url" type="password" maxlength="191" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="wecom_webhook_url"> 清除已保存地址</span></label>
+                      </div>
+                    </details>
+                    <details class="notification-channel" data-notification-channel="smtp">
+                      <summary><span class="notification-channel-name">QQ 邮箱（SMTP）</span><span class="notification-status" data-notification-status="smtp" data-state="unknown">未读取</span></summary>
+                      <div class="notification-channel-fields">
+                        <label class="field"><span>SMTP 服务器</span><input name="smtp_host" maxlength="127" autocomplete="off"></label>
+                        <label class="field"><span>SMTP 端口</span><input name="smtp_port" inputmode="numeric" maxlength="7"></label>
+                        <label class="field"><span>SMTP 用户</span><input name="smtp_user" maxlength="95" autocomplete="username"></label>
+                        <label class="field secret"><span>SMTP 密码或授权码</span><input name="smtp_password" type="password" maxlength="95" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="smtp_password"> 清除已保存密码</span></label>
+                        <label class="field"><span>收件地址</span><input name="smtp_to" type="email" maxlength="127" autocomplete="email"></label>
+                      </div>
+                    </details>
+                    <details class="notification-channel" data-notification-channel="custom">
+                      <summary><span class="notification-channel-name">自定义 Webhook</span><span class="notification-status" data-notification-status="custom" data-state="unknown">未读取</span></summary>
+                      <div class="notification-channel-fields">
+                        <label class="field secret"><span>Webhook 地址</span><input name="custom_webhook_url" type="password" maxlength="191" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="custom_webhook_url"> 清除已保存地址</span></label>
+                        <label class="field secret"><span>Webhook Token（可选）</span><input name="custom_webhook_token" type="password" maxlength="63" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="custom_webhook_token"> 清除已保存密钥</span></label>
+                        <div class="notification-legacy"><strong>旧推送服务器字段</strong><span>保留现有 server_url / server_token 配置；渠道归属待确认。</span>
+                          <div class="notification-channel-fields">
+                            <label class="field"><span>旧服务器地址</span><input name="server_url" maxlength="191" autocomplete="off"></label>
+                            <label class="field secret"><span>旧服务器 Token</span><input name="server_token" type="password" maxlength="127" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="server_token"> 清除已保存密钥</span></label>
+                          </div>
+                        </div>
+                      </div>
+                    </details>
+                    <details class="notification-channel" data-notification-channel="telegram">
+                      <summary><span class="notification-channel-name">Telegram Bot</span><span class="notification-status" data-notification-status="telegram" data-state="unknown">未读取</span></summary>
+                      <div class="notification-channel-fields">
+                        <label class="field secret"><span>Bot Token</span><input name="telegram_bot_token" type="password" maxlength="127" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="telegram_bot_token"> 清除已保存密钥</span></label>
+                        <label class="field"><span>Chat ID</span><input name="telegram_chat_id" maxlength="63" autocomplete="off"></label>
+                      </div>
+                    </details>
+                    <details class="notification-channel" data-notification-channel="bark">
+                      <summary><span class="notification-channel-name">Bark</span><span class="notification-status" data-notification-status="bark" data-state="unknown">未读取</span></summary>
+                      <div class="notification-channel-fields">
+                        <label class="field"><span>服务地址</span><input name="bark_url" type="url" maxlength="127" autocomplete="url"></label>
+                        <label class="field secret"><span>设备 Key</span><input name="bark_device_key" type="password" maxlength="63" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="bark_device_key"> 清除已保存密钥</span></label>
+                      </div>
+                    </details>
+                    <details class="notification-channel" data-notification-channel="pushplus">
+                      <summary><span class="notification-channel-name">PushPlus</span><span class="notification-status" data-notification-status="pushplus" data-state="unknown">未读取</span></summary>
+                      <div class="notification-channel-fields">
+                        <label class="field secret"><span>Token</span><input name="pushplus_token" type="password" maxlength="127" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="pushplus_token"> 清除已保存密钥</span></label>
+                      </div>
+                    </details>
+                    <details class="notification-channel" data-notification-channel="serverchan">
+                      <summary><span class="notification-channel-name">Server 酱</span><span class="notification-status" data-notification-status="serverchan" data-state="unknown">未读取</span></summary>
+                      <div class="notification-channel-fields">
+                        <label class="field secret"><span>发送地址或 SendKey</span><input name="serverchan_url" type="password" maxlength="191" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="serverchan_url"> 清除已保存密钥</span></label>
+                      </div>
+                    </details>
+                    <details class="notification-channel" data-notification-channel="gotify">
+                      <summary><span class="notification-channel-name">Gotify</span><span class="notification-status" data-notification-status="gotify" data-state="unknown">未读取</span></summary>
+                      <div class="notification-channel-fields">
+                        <label class="field"><span>服务地址</span><input name="gotify_url" type="url" maxlength="191" autocomplete="url"></label>
+                        <label class="field secret"><span>应用 Token</span><input name="gotify_token" type="password" maxlength="127" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="gotify_token"> 清除已保存密钥</span></label>
+                      </div>
+                    </details>
+                  </div>
+                  <div class="notification-test">
+                    <div><strong>测试全部已配置渠道</strong><p>标题和正文可留空。测试会调用全部已配置通知渠道；“渠道已受理”表示服务端接受请求，不代表最终送达。</p></div>
+                    <div class="notification-test-fields">
+                      <label class="field"><span>标题（可选）</span><input id="notification-test-title" type="text" maxlength="127" placeholder="ESP32 通知测试"></label>
+                      <label class="field"><span>正文（可选）</span><textarea id="notification-test-body" rows="2" maxlength="1023" placeholder="ESP32 通知通道测试消息"></textarea></label>
+                      <button id="notification-test-button" class="quiet-button" type="button">测试所有渠道</button>
+                    </div>
+                    <div id="notification-test-results" class="notification-test-results" aria-live="polite" aria-relevant="additions text" hidden></div>
+                  </div>
+                  <div class="notification-event-status">
+                    <strong>自动通知事件</strong>
+                    <span>来电提醒：待接入</span><span>短信提醒：待接入</span><span>心跳与流量事件：待接入</span>
+                  </div>
                 </div>
               </section>
 

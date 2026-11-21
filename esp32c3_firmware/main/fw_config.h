@@ -7,7 +7,7 @@
 #include "esp_err.h"
 #include "cJSON.h"
 
-#define FW_CONFIG_SCHEMA 1
+#define FW_CONFIG_SCHEMA 2
 #define FW_CONFIG_MAGIC 0x57464331u
 
 typedef struct {
@@ -38,6 +38,16 @@ typedef struct {
     char telegram_chat_id[64];
     char server_url[192];
     char server_token[128];
+    char feishu_webhook_url[192];
+    char feishu_sign_secret[96];
+    char dingtalk_webhook_url[192];
+    char dingtalk_sign_secret[96];
+    char wecom_webhook_url[192];
+    char bark_url[128];
+    char bark_device_key[64];
+    char serverchan_url[256];
+    char custom_webhook_url[192];
+    char custom_webhook_token[64];
     uint32_t crc32;
 } fw_config_t;
 
