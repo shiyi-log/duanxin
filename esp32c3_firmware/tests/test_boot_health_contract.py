@@ -129,7 +129,9 @@ class BootHealthContractTests(unittest.TestCase):
         self.assertIn("g_app_runtime.web_available", readiness)
         self.assertIn("g_app_runtime.wifi_connected || g_app_runtime.ap_active", readiness)
         self.assertIn("!modem_required || g_app_runtime.modem_available", readiness)
-        self.assertIn('strcmp(g_fw_config.mode, "cellular") == 0', body)
+        modem_gate = body.split("bool modem_required =", 1)[1].split(";", 1)[0]
+        self.assertIn("configured_boot", modem_gate)
+        self.assertIn('strcmp(g_fw_config.mode, "wifi") != 0', modem_gate)
         self.assertIn("esp_ota_mark_app_valid_cancel_rollback()", gate)
 
     def test_boot_guard_clears_only_after_successful_health_confirmation(self):

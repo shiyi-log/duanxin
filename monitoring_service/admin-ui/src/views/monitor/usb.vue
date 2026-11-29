@@ -1,0 +1,6 @@
+<script setup lang="ts">
+import { Page } from '@vben/common-ui';
+import { Alert } from 'ant-design-vue';
+</script>
+<template><Page title="USB 配置入口" description="本地串口维护保留独立入口，不依赖设备网络或网页管理员登录。"><section class="usb-entry"><header><h2>连接设备本地串口</h2><p>在连接设备的电脑上启动 USB 面板。配置数据通过本机串口传输，不经过监控服务。</p></header><pre>python3 esp32c3_firmware/tools/usb_panel/serve.py --port &lt;已登记端口&gt;</pre><p>打开命令输出的 localhost 地址，选择串口并连接设备。面板同时提供首次初始化、配置修改、日志查看和监控服务配对。</p><Alert type="info" message="USB 面板仅绑定 127.0.0.1。远程监控台不会扫描或访问电脑的本地串口。" show-icon /><div class="usb-entry-footer"><strong>通知迁移后此入口仍保留。</strong><span>配对成功会清除设备上的旧渠道凭据；通知渠道改由监控台管理。</span></div></section></Page></template>
+<style scoped>.usb-entry{max-width:860px;padding:12px 4px 30px;color:#202c30}.usb-entry header{padding:0 0 18px;border-bottom:1px solid #d8e1df}.usb-entry h2{margin:0;font-size:20px;font-weight:650}.usb-entry p{max-width:68ch;color:#637379;font-size:14px;line-height:1.7;margin:12px 0}.usb-entry pre{max-width:760px;overflow:auto;background:#f0f4f3;border:1px solid #d8e1df;border-radius:5px;padding:15px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.usb-entry-footer{display:grid;gap:5px;margin-top:22px;padding:13px 15px;border-left:3px solid #3c6d88;background:#eef4f6}.usb-entry-footer strong{font-size:13px}.usb-entry-footer span{color:#637379;font-size:12px;line-height:1.6}</style>

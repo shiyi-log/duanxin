@@ -412,11 +412,17 @@ test("setup wizard rejects incomplete credentials before sending any configurati
   await harness.listeners.get("#wizard-next:click")();
   assert.equal(harness.elements.get("#wizard-step-label").textContent, "第 3 步，共 3 步");
 
+  const cellularToggle = harness.element("#cellular-disabled");
+  cellularToggle.checked = false;
+  harness.listeners.get("#cellular-disabled:change")();
+
   const submit = harness.listeners.get("#setup-save:click");
   await submit();
   assert.match(harness.elements.get("#notice").textContent, /请确认设备及配置内容/);
 
   harness.element("#setup-confirm").checked = true;
+  harness.element("#setup-ap-password").value = "safe-pass-123";
+  harness.element("#setup-admin-password").value = "admin-pass-123";
   await submit();
   assert.match(harness.elements.get("#notice").textContent, /管理员手机号/);
 

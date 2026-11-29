@@ -6,17 +6,24 @@ idf_component_register(
         "fw_config.c"
         "maintenance.c"
         "modem_service.c"
+        "modem_protocol.c"
+        "monitor_client.c"
         "notification_service.c"
+        "notification_smtp.c"
         "web_server.c"
+        "wifi_failover.c"
     INCLUDE_DIRS "."
     EMBED_FILES "../web/index.html" "../web/style.css" "../web/app.js"
     REQUIRES
+        espressif__esp_modem
         app_update
         esp_event
         esp_driver_uart
         esp_driver_usb_serial_jtag
         esp_http_server
         esp_http_client
+        esp-tls
+        esp_timer
         esp_netif
         esp_wifi
         json

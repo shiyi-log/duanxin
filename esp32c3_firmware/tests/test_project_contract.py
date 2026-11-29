@@ -46,11 +46,15 @@ class ProjectContractTests(unittest.TestCase):
         self.assertIn("ESP32-AP-xxxxxx", page)
         self.assertIn("SMS:factory reset", page)
         self.assertIn("SMS:get ip", page)
+        self.assertIn("SMS:reset", page)
         self.assertIn("MIX 模式", page)
         self.assertIn("来电提醒", page)
         self.assertIn("Bark", page)
         self.assertIn('id="setup-admin-phone"', page)
-        self.assertIn("可选；短信管理尚未接入", page)
+        self.assertIn("用于授权短信命令", page)
+        self.assertIn('id="monitor-enroll-button"', page)
+        self.assertIn('id="notification-centralized"', page)
+        self.assertIn('name="cellular_apn"', page)
 
     def test_application_usb_maintenance_has_a_dedicated_driver(self):
         source = (ROOT / "main" / "maintenance.c").read_text(encoding="utf-8")

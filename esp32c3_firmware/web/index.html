@@ -82,14 +82,14 @@
                   <div><strong>禁用蜂窝流量</strong><small>启用时仅选择 Wi-Fi 上行</small></div>
                   <label class="switch"><input id="cellular-disabled" type="checkbox" checked><span class="switch-track"></span><span class="sr-only">禁用蜂窝流量</span></label>
                 </div>
-                <p class="helper-text">关闭此开关会选择 4G 模式。ML307 通信和流量控制仍需匹配硬件版本并经实机验证；当前固件默认不启动蜂窝 UART。</p>
+                <p class="helper-text">关闭此开关会选择 4G 模式；MIX 模式可在管理端选择，优先使用 Wi-Fi。ML307A/C 的引脚、供电和 SIM 需经实机验证，当前固件默认不启动蜂窝 UART。</p>
                 <div id="wifi-setup-fields" class="network-fields">
                   <div class="field-heading"><label for="setup-wifi-ssid">上游 Wi-Fi</label><button id="scan-wifi-button" class="quiet-button small-button" type="button">扫描 Wi-Fi</button></div>
                   <select id="wifi-scan-results" class="wifi-results" aria-label="扫描到的 Wi-Fi 网络" size="4" hidden></select>
                   <input id="setup-wifi-ssid" type="text" maxlength="32" autocomplete="off" placeholder="选择扫描结果或输入网络名称">
                   <label class="field-label" for="setup-wifi-password">Wi-Fi 密码</label>
                   <input id="setup-wifi-password" type="password" maxlength="63" autocomplete="new-password" placeholder="已保存密码留空表示不更改">
-                  <p class="helper-text compact">可选保存第二组 Wi-Fi；当前固件尚未实现自动切换。</p>
+                  <p class="helper-text compact">可选配置第二组 Wi-Fi，主网络不可用时尝试备用网络。</p>
                   <div class="two-fields">
                     <input id="setup-wifi2-ssid" type="text" maxlength="32" autocomplete="off" placeholder="备用 Wi-Fi 名称">
                     <input id="setup-wifi2-password" type="password" maxlength="63" autocomplete="new-password" placeholder="备用 Wi-Fi 密码">
@@ -102,8 +102,8 @@
                 <h3>安全设置与初始化</h3>
                 <p class="step-copy">配置 AP 和网页管理密码。保存后设备将重启并应用新的网络设置。</p>
                 <div class="security-fields">
-                  <label class="field-label" for="setup-admin-phone">管理员手机号 <span>可选；短信管理尚未接入</span></label>
-                  <input id="setup-admin-phone" type="tel" maxlength="23" autocomplete="tel" placeholder="选填，可留空">
+                  <label class="field-label" for="setup-admin-phone">管理员手机号 <span>用于授权短信命令；启用 4G 短信管理时必填</span></label>
+                  <input id="setup-admin-phone" type="tel" maxlength="23" autocomplete="tel" placeholder="例如 13800138000">
                   <label class="field-label" for="setup-ap-password">配网 AP 密码 <span>至少 8 位</span></label>
                   <input id="setup-ap-password" type="password" minlength="8" maxlength="63" autocomplete="new-password" placeholder="已设置密码留空表示不更改">
                   <label class="field-label" for="setup-admin-password">网页管理员密码 <span>至少 8 位</span></label>
@@ -152,7 +152,11 @@
                   <label class="field secret"><span>备用 Wi-Fi 密码</span><input name="wifi2_password" type="password" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="wifi2_password"> 清除已保存密码</span></label>
                   <label class="field secret"><span>配网 AP 密码</span><input name="ap_password" type="password" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="ap_password"> 清除已保存密码</span></label>
                 </div>
-                <div class="mode-note"><strong>4G / MIX 能力状态</strong><span>当前设备固件仅接受 Wi-Fi 或 4G 配置；MIX 模式及蜂窝流量控制待 ML307 型号、UART 引脚与协议完成实机验证后启用。</span></div>
+                <div id="cellular-apn-field" class="cellular-fields hidden">
+                  <label class="field"><span>蜂窝 APN（可选）</span><input name="cellular_apn" maxlength="63" autocomplete="off" placeholder="按 SIM 卡运营商要求填写"></label>
+                  <p class="helper-text compact">ML307A/C 使用已配置 APN 建立数据连接；不同运营商的 APN 不同，SIM 卡和模块供电仍需实机验收。</p>
+                </div>
+                <div class="mode-note"><strong>4G / MIX 能力状态</strong><span>ML307A/C 来电、短信、PPP 和流量保活代码已接入；实际 UART 引脚、SIM 卡、供电和数据套餐必须按具体板卡完成验收，MIX 模式仍不启用。</span></div>
               </section>
 
               <section id="service-settings" class="management-section">
@@ -165,22 +169,34 @@
                   <label class="field"><span>流量保活间隔（秒）</span><input name="keepalive_sec" type="number" min="300" max="2592000"></label>
                   <label class="field secret"><span>网页管理员密码</span><input name="web_admin_password" type="password" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="web_admin_password"> 清除已保存密码</span></label>
                 </div>
+                <div class="monitor-connection">
+                  <div class="monitor-connection-heading"><div><strong>监控服务接入</strong><p>设备事件由监控台统一分发；渠道配置、测试和发送记录都在监控台管理。</p></div><span id="monitor-enrollment-state" class="notification-status" data-state="unknown">待接入</span></div>
+                  <div class="management-grid monitor-connection-grid">
+                    <label class="field"><span>监控服务 HTTPS 地址</span><input name="monitor_url" type="url" maxlength="191" autocomplete="url" placeholder="https://monitor.example.com"></label>
+                    <label id="monitor-enrollment-code-field" class="field"><span>一次性邀请码</span><input id="monitor-enrollment-code" type="text" maxlength="128" autocomplete="one-time-code" placeholder="从监控台生成，10 分钟内有效"></label>
+                    <label class="field"><span>设备身份</span><input id="monitor-device-id" type="text" readonly placeholder="接入成功后生成"></label>
+                  </div>
+                  <div class="monitor-connection-actions"><button id="monitor-enroll-button" class="primary-button" type="button">接入监控台并迁移通知</button><span id="monitor-enrollment-help" class="helper-text">旧渠道将加密迁移到监控台；设备密钥心跳验证和配置保存成功后，清除设备旧凭据。USB 配置入口仍可使用。</span></div>
+                </div>
                 <div class="notification-settings">
+                  <div id="notification-migration-fields">
                   <div class="notification-overview">
-                    <div><strong>通知渠道</strong><p>配置状态来自设备已保存设置。密钥留空会保留原值，勾选清除后再保存才会删除。</p></div>
+                    <div><strong>待迁移的旧通知渠道</strong><p>迁移前可在此整理旧配置。接入成功后旧凭据从设备清除，通知渠道统一在监控台维护。</p></div>
                     <span id="notification-configured-count" class="notification-count" aria-live="polite">等待读取配置</span>
                   </div>
-                  <div class="notification-channel-list" aria-label="通知渠道配置">
+                  <div id="notification-channel-list" class="notification-channel-list" aria-label="设备本地通知渠道配置">
                     <details class="notification-channel" data-notification-channel="feishu">
                       <summary><span class="notification-channel-name">飞书群机器人</span><span class="notification-status" data-notification-status="feishu" data-state="unknown">未读取</span></summary>
                       <div class="notification-channel-fields">
                         <label class="field secret"><span>Webhook 地址</span><input name="feishu_webhook_url" type="password" maxlength="191" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="feishu_webhook_url"> 清除已保存地址</span></label>
+                        <label class="field secret"><span>签名密钥（可选）</span><input name="feishu_sign_secret" type="password" maxlength="95" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="feishu_sign_secret"> 清除已保存密钥</span></label>
                       </div>
                     </details>
                     <details class="notification-channel" data-notification-channel="dingtalk">
                       <summary><span class="notification-channel-name">钉钉群机器人</span><span class="notification-status" data-notification-status="dingtalk" data-state="unknown">未读取</span></summary>
                       <div class="notification-channel-fields">
                         <label class="field secret"><span>Webhook 地址</span><input name="dingtalk_webhook_url" type="password" maxlength="191" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="dingtalk_webhook_url"> 清除已保存地址</span></label>
+                        <label class="field secret"><span>签名密钥（可选）</span><input name="dingtalk_sign_secret" type="password" maxlength="95" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="dingtalk_sign_secret"> 清除已保存密钥</span></label>
                       </div>
                     </details>
                     <details class="notification-channel" data-notification-channel="wecom">
@@ -193,7 +209,7 @@
                       <summary><span class="notification-channel-name">QQ 邮箱（SMTP）</span><span class="notification-status" data-notification-status="smtp" data-state="unknown">未读取</span></summary>
                       <div class="notification-channel-fields">
                         <label class="field"><span>SMTP 服务器</span><input name="smtp_host" maxlength="127" autocomplete="off"></label>
-                        <label class="field"><span>SMTP 端口</span><input name="smtp_port" inputmode="numeric" maxlength="7"></label>
+                        <label class="field"><span>SMTP 端口（仅 465 / TLS）</span><input name="smtp_port" inputmode="numeric" maxlength="7" placeholder="465"></label>
                         <label class="field"><span>SMTP 用户</span><input name="smtp_user" maxlength="95" autocomplete="username"></label>
                         <label class="field secret"><span>SMTP 密码或授权码</span><input name="smtp_password" type="password" maxlength="95" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="smtp_password"> 清除已保存密码</span></label>
                         <label class="field"><span>收件地址</span><input name="smtp_to" type="email" maxlength="127" autocomplete="email"></label>
@@ -204,7 +220,7 @@
                       <div class="notification-channel-fields">
                         <label class="field secret"><span>Webhook 地址</span><input name="custom_webhook_url" type="password" maxlength="191" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="custom_webhook_url"> 清除已保存地址</span></label>
                         <label class="field secret"><span>Webhook Token（可选）</span><input name="custom_webhook_token" type="password" maxlength="63" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="custom_webhook_token"> 清除已保存密钥</span></label>
-                        <div class="notification-legacy"><strong>旧推送服务器字段</strong><span>保留现有 server_url / server_token 配置；渠道归属待确认。</span>
+                        <div class="notification-legacy"><strong>旧推送服务器字段</strong><span>server_url / server_token 不会自动迁移；请先确认渠道归属，在监控台配置后再明确清除。</span>
                           <div class="notification-channel-fields">
                             <label class="field"><span>旧服务器地址</span><input name="server_url" maxlength="191" autocomplete="off"></label>
                             <label class="field secret"><span>旧服务器 Token</span><input name="server_token" type="password" maxlength="127" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="server_token"> 清除已保存密钥</span></label>
@@ -235,7 +251,7 @@
                     <details class="notification-channel" data-notification-channel="serverchan">
                       <summary><span class="notification-channel-name">Server 酱</span><span class="notification-status" data-notification-status="serverchan" data-state="unknown">未读取</span></summary>
                       <div class="notification-channel-fields">
-                        <label class="field secret"><span>发送地址或 SendKey</span><input name="serverchan_url" type="password" maxlength="191" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="serverchan_url"> 清除已保存密钥</span></label>
+                        <label class="field secret"><span>HTTPS 地址或 SendKey</span><input name="serverchan_url" type="password" maxlength="255" autocomplete="new-password"><span class="clear-row"><input type="checkbox" data-clear="serverchan_url"> 清除已保存密钥</span></label>
                       </div>
                     </details>
                     <details class="notification-channel" data-notification-channel="gotify">
@@ -246,18 +262,15 @@
                       </div>
                     </details>
                   </div>
-                  <div class="notification-test">
-                    <div><strong>测试全部已配置渠道</strong><p>标题和正文可留空。测试会调用全部已配置通知渠道；“渠道已受理”表示服务端接受请求，不代表最终送达。</p></div>
-                    <div class="notification-test-fields">
-                      <label class="field"><span>标题（可选）</span><input id="notification-test-title" type="text" maxlength="127" placeholder="ESP32 通知测试"></label>
-                      <label class="field"><span>正文（可选）</span><textarea id="notification-test-body" rows="2" maxlength="1023" placeholder="ESP32 通知通道测试消息"></textarea></label>
-                      <button id="notification-test-button" class="quiet-button" type="button">测试所有渠道</button>
-                    </div>
-                    <div id="notification-test-results" class="notification-test-results" aria-live="polite" aria-relevant="additions text" hidden></div>
+                  </div>
+                  <div id="notification-centralized" class="monitor-centralized hidden">
+                    <strong>已接入 · 通知由监控台统一处理</strong>
+                    <p>设备事件会发送到监控台，再分发至已配置渠道。渠道维护、测试和发送记录都在监控台完成；本地网页与 USB 配置入口仍可维护设备。</p>
+                    <a id="monitor-console-link" class="quiet-button" href="#" target="_blank" rel="noopener noreferrer">打开监控台</a>
                   </div>
                   <div class="notification-event-status">
                     <strong>自动通知事件</strong>
-                    <span>来电提醒：待接入</span><span>短信提醒：待接入</span><span>心跳与流量事件：待接入</span>
+                    <span>来电提醒：ML307A/C URC 上报</span><span>短信提醒：PDU 解码与长短信拼接</span><span>心跳：设备周期上报，服务端 3 周期离线告警</span><span>流量保活：按 URL 定期 HTTPS HEAD</span><span>管理员短信：SMS:get ip / SMS:reset / SMS:factory reset</span><small>蜂窝事件需完成板级 UART、SIM 和供电实机验收。</small>
                   </div>
                 </div>
               </section>

@@ -1,0 +1,78 @@
+{
+  "name": "admin-ui",
+  "version": "0.0.0",
+  "homepage": "https://vben.pro",
+  "bugs": "https://github.com/vbenjs/vue-vben-admin/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vbenjs/vue-vben-admin.git",
+    "directory": "apps/web-antd"
+  },
+  "license": "MIT",
+  "author": {
+    "name": "vben",
+    "email": "ann.vben@gmail.com",
+    "url": "https://github.com/anncwb"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "vite build --mode production",
+    "build:analyze": "vite build --mode analyze",
+    "dev": "vite --mode development",
+    "test:unit": "vitest run --environment happy-dom",
+    "test:monitor": "vitest run src/views/monitor/index.test.ts --environment happy-dom",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit",
+    "postinstall": "pnpm -r run --if-present stub",
+    "remove-mock": "node scripts/remove-mock.mjs"
+  },
+  "imports": {
+    "#/*": "./src/*"
+  },
+  "dependencies": {
+    "@vben-core/typings": "workspace:*",
+    "@vben/access": "workspace:*",
+    "@vben/common-ui": "workspace:*",
+    "@vben/constants": "workspace:*",
+    "@vben/hooks": "workspace:*",
+    "@vben/icons": "workspace:*",
+    "@vben/layouts": "workspace:*",
+    "@vben/locales": "workspace:*",
+    "@vben/plugins": "workspace:*",
+    "@vben/preferences": "workspace:*",
+    "@vben/request": "workspace:*",
+    "@vben/stores": "workspace:*",
+    "@vben/styles": "workspace:*",
+    "@vben/types": "workspace:*",
+    "@vben/utils": "workspace:*",
+    "@vueuse/core": "^15.0.0",
+    "ant-design-vue": "^4.2.6",
+    "dayjs": "^1.11.21",
+    "pinia": "^4.0.2",
+    "vue": "3.5.41",
+    "vue-router": "^5.2.0"
+  },
+  "private": true,
+  "packageManager": "pnpm@11.16.0",
+  "engines": {
+    "node": "^22.18.0 || ^24.12.0",
+    "pnpm": ">=11.0.0"
+  },
+  "devDependencies": {
+    "@tsdown/css": "^0.23.1",
+    "@types/node": "^26.6.5",
+    "@vue/test-utils": "^2.6.0",
+    "@vitejs/plugin-vue": "^6.0.10",
+    "@vitejs/plugin-vue-jsx": "^5.1.6",
+    "tailwindcss": "^4.3.5",
+    "tsdown": "^0.22.14",
+    "happy-dom": "^20.14.5",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.11",
+    "vite": "^8.3.8",
+    "vue-tsc": "^3.3.11",
+    "@vben/vite-config": "workspace:*",
+    "@vben/tsconfig": "workspace:*",
+    "@vben/tailwind-config": "workspace:*"
+  }
+}

@@ -7,7 +7,7 @@
 #include "esp_err.h"
 #include "cJSON.h"
 
-#define FW_CONFIG_SCHEMA 2
+#define FW_CONFIG_SCHEMA 4
 #define FW_CONFIG_MAGIC 0x57464331u
 
 typedef struct {
@@ -48,6 +48,13 @@ typedef struct {
     char serverchan_url[256];
     char custom_webhook_url[192];
     char custom_webhook_token[64];
+    /* Schema-3 identity. Older notification fields above are migration-only. */
+    _Alignas(uint32_t) char monitor_url[192];
+    char device_id[48];
+    char device_key[96];
+    char keepalive_url[192];
+    char cellular_apn[64];
+    _Alignas(uint32_t) bool monitor_enrolled;
     uint32_t crc32;
 } fw_config_t;
 
@@ -60,3 +67,6 @@ esp_err_t fw_config_from_json(fw_config_t *config, const cJSON *root);
 esp_err_t config_store_load(fw_config_t *config);
 esp_err_t config_store_save(fw_config_t *config);
 esp_err_t config_store_reset(fw_config_t *config);
+
+bool fw_config_has_legacy_notifications(const fw_config_t *config);
+void fw_config_clear_legacy_notifications(fw_config_t *config);

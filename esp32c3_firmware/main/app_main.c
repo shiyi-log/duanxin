@@ -19,6 +19,7 @@
 #include "maintenance.h"
 #include "sdkconfig.h"
 #include "web_server.h"
+#include "wifi_failover.h"
 #include "nvs_flash.h"
 
 fw_config_t g_fw_config;
@@ -34,6 +35,7 @@ static bool s_wifi_handler_registered;
 static bool s_ip_handler_registered;
 static bool s_wifi_ever_connected;
 static bool s_station_configured;
+static wifi_failover_state_t s_wifi_failover;
 static char s_ap_password[sizeof(g_fw_config.ap_password)];
 
 #define AP_START_DELAY_MS 10000
@@ -88,11 +90,30 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
                 esp_err_t ap_err = set_setup_ap(ssid);
                 if (ap_err != ESP_OK) ESP_LOGE(TAG, "Could not start recovery AP: %s", esp_err_to_name(ap_err));
             }
+            if (wifi_failover_on_disconnect(&s_wifi_failover)) {
+                const bool use_backup = s_wifi_failover.active_network == 1;
+                const char *ssid = use_backup ? g_fw_config.wifi2_ssid : g_fw_config.wifi_ssid;
+                const char *password = use_backup ? g_fw_config.wifi2_password : g_fw_config.wifi_password;
+                wifi_config_t next = {0};
+                copy_wifi_field(next.sta.ssid, sizeof(next.sta.ssid), ssid, strlen(ssid));
+                copy_wifi_field(next.sta.password, sizeof(next.sta.password), password, strlen(password));
+                esp_err_t switch_err = esp_wifi_set_config(WIFI_IF_STA, &next);
+                if (switch_err == ESP_OK) {
+                    snprintf(g_app_runtime.wifi_active_ssid, sizeof(g_app_runtime.wifi_active_ssid), "%s", ssid);
+                    snprintf(g_app_runtime.wifi_active_network, sizeof(g_app_runtime.wifi_active_network), "%s", use_backup ? "backup" : "primary");
+                    ESP_LOGW(TAG, "Switching to %s Wi-Fi: %s", use_backup ? "backup" : "primary", ssid);
+                } else {
+                    s_wifi_failover.active_network ^= 1u;
+                    wifi_failover_on_connected(&s_wifi_failover);
+                    ESP_LOGE(TAG, "Could not apply alternate Wi-Fi configuration: %s", esp_err_to_name(switch_err));
+                }
+            }
             esp_wifi_connect();
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         g_app_runtime.wifi_connected = true;
         s_wifi_ever_connected = true;
+        wifi_failover_on_connected(&s_wifi_failover);
         esp_err_t mode_err = esp_wifi_set_mode(WIFI_MODE_STA);
         if (mode_err == ESP_OK) {
             g_app_runtime.ap_active = false;
@@ -275,7 +296,8 @@ void app_main(void)
     esp_err_t nvs_err = nvs_flash_init();
     if (nvs_err == ESP_OK) {
         esp_err_t load_err = config_store_load(&g_fw_config);
-        g_app_runtime.config_valid = load_err == ESP_OK;
+        char validation_reason[96];
+        g_app_runtime.config_valid = load_err == ESP_OK && fw_config_validate(&g_fw_config, validation_reason, sizeof(validation_reason));
         if (!g_app_runtime.config_valid) {
             g_app_runtime.reason = load_err == ESP_ERR_NOT_FOUND
                 ? "first startup; initialize over the setup AP"
@@ -291,15 +313,18 @@ void app_main(void)
     // Capture the boot configuration before either maintenance transport can edit it.
     memcpy(s_ap_password, g_fw_config.ap_password, sizeof(s_ap_password));
     bool configured_boot = g_app_runtime.config_valid && !g_app_runtime.safe_mode;
-    bool modem_required = configured_boot && strcmp(g_fw_config.mode, "cellular") == 0;
-    s_station_configured = configured_boot && strcmp(g_fw_config.mode, "wifi") == 0 &&
+    bool modem_required = configured_boot && strcmp(g_fw_config.mode, "wifi") != 0;
+    s_station_configured = configured_boot && strcmp(g_fw_config.mode, "cellular") != 0 &&
         g_fw_config.wifi_ssid[0];
+    wifi_failover_init(&s_wifi_failover, s_station_configured && g_fw_config.wifi2_ssid[0]);
     wifi_config_t station = {0};
     if (s_station_configured) {
         copy_wifi_field(station.sta.ssid, sizeof(station.sta.ssid),
                         g_fw_config.wifi_ssid, sizeof(g_fw_config.wifi_ssid));
         copy_wifi_field(station.sta.password, sizeof(station.sta.password),
                         g_fw_config.wifi_password, sizeof(g_fw_config.wifi_password));
+        snprintf(g_app_runtime.wifi_active_ssid, sizeof(g_app_runtime.wifi_active_ssid), "%s", g_fw_config.wifi_ssid);
+        snprintf(g_app_runtime.wifi_active_network, sizeof(g_app_runtime.wifi_active_network), "primary");
     }
     maintenance_init(&g_fw_config);
     esp_err_t usb_err = maintenance_usb_start();
@@ -313,7 +338,7 @@ void app_main(void)
         ESP_LOGE(TAG, "Network maintenance startup failed: %s", esp_err_to_name(net_err));
     }
 
-    if (modem_required) {
+    if (configured_boot) {
         esp_err_t modem_err = modem_service_start();
         g_app_runtime.modem_available = modem_err == ESP_OK && modem_service_available();
         if (!g_app_runtime.modem_available) {

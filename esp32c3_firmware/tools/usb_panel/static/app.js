@@ -7,6 +7,18 @@
   const logOutput = $("#log-output");
   const usbSelect = $("#usb-devices");
   const configuredSecrets = new Set();
+  const notificationChannels = [
+    {id: "feishu", name: "飞书群机器人", required: ["feishu_webhook_url"]},
+    {id: "dingtalk", name: "钉钉群机器人", required: ["dingtalk_webhook_url"]},
+    {id: "wecom", name: "企业微信群机器人", required: ["wecom_webhook_url"]},
+    {id: "smtp", name: "QQ 邮箱（SMTP）", required: ["smtp_host", "smtp_user", "smtp_password", "smtp_to"]},
+    {id: "custom", provider: "custom_webhook", name: "自定义 Webhook", required: ["custom_webhook_url"]},
+    {id: "telegram", name: "Telegram Bot", required: ["telegram_bot_token", "telegram_chat_id"]},
+    {id: "bark", name: "Bark", required: ["bark_device_key"]},
+    {id: "pushplus", name: "PushPlus", required: ["pushplus_token"]},
+    {id: "serverchan", name: "Server 酱", required: ["serverchan_url"]},
+    {id: "gotify", name: "Gotify", required: ["gotify_url", "gotify_token"]},
+  ];
   let adminPassword = "";
   let usbSession = null;
   let usbBusy = false;
@@ -14,6 +26,9 @@
   let wizardStep = 0;
   let remoteDeviceReady = false;
   let usbPorts = [];
+  let monitorEnrolling = false;
+  let monitorEnrolled = false;
+  let monitorPending = false;
   const encoder = new TextEncoder();
 
   function setNotice(message, error = false) {
@@ -34,6 +49,7 @@
     $("#export-button").disabled = !connected;
     $("#reboot-button").disabled = !connected;
     $("#reset-button").disabled = !connected;
+    $("#monitor-enroll-button").disabled = monitorEnrolling || monitorEnrolled || !connected;
     $("#wizard-next").disabled = wizardStep === 0 && (localUsb ? !connected : !remoteDeviceReady);
     $("#disconnect-button").classList.toggle("hidden", !connected || !localUsb);
     $("#connect-button").disabled = connected || usbBusy || !selectedPort();
@@ -269,6 +285,62 @@
     if (input && value !== null && value !== undefined) input.value = String(value);
   }
 
+  function configKeyAvailable(data, key) {
+    return Object.prototype.hasOwnProperty.call(data, key) ||
+      Object.prototype.hasOwnProperty.call(data, `${key}_configured`);
+  }
+
+  function configFieldSet(data, key) {
+    const configuredKey = `${key}_configured`;
+    if (Object.prototype.hasOwnProperty.call(data, configuredKey)) return data[configuredKey] === true;
+    const value = data[key];
+    return typeof value === "string" ? value.trim().length > 0 : value !== null && value !== undefined;
+  }
+
+  function bindSecretClearLabels() {
+    document.querySelectorAll(".clear-row").forEach(row => {
+      const checkbox = row.querySelector("input[data-clear]");
+      if (!checkbox) return;
+      checkbox.setAttribute("aria-label", row.textContent.trim());
+      row.addEventListener("click", event => {
+        if (event.target === checkbox) return;
+        event.preventDefault();
+        event.stopPropagation();
+        checkbox.checked = !checkbox.checked;
+      });
+    });
+  }
+
+  function updateNotificationConfiguration(data) {
+    let configuredCount = 0;
+    let unsupportedCount = 0;
+    for (const channel of notificationChannels) {
+      const status = $(`[data-notification-status="${channel.id}"]`);
+      const available = channel.required.every(key => configKeyAvailable(data, key));
+      if (!available) {
+        status.dataset.state = "unsupported";
+        status.textContent = "当前固件未支持";
+        unsupportedCount += 1;
+        continue;
+      }
+      const present = channel.required.filter(key => configFieldSet(data, key));
+      const isConfigured = present.length === channel.required.length;
+      const portInvalid = channel.id === "smtp" && configFieldSet(data, "smtp_port") && String(data.smtp_port) !== "465";
+      if (isConfigured && !portInvalid) {
+        status.dataset.state = "configured";
+        status.textContent = "渠道已配置";
+        configuredCount += 1;
+      } else {
+        status.dataset.state = "incomplete";
+        status.textContent = portInvalid ? "端口需为 465" : present.length ? "配置不完整" : "未配置";
+      }
+    }
+    const count = $("#notification-configured-count");
+    count.textContent = unsupportedCount
+      ? `${configuredCount} 个旧渠道配置已保存 · ${unsupportedCount} 项当前固件未提供本地字段`
+      : `${configuredCount}/${notificationChannels.length} 个旧渠道配置已保存`;
+  }
+
   function setWizardValue(selector, value) {
     const input = $(selector);
     if (value !== null && value !== undefined) input.value = String(value);
@@ -279,6 +351,88 @@
     $("#cellular-disabled").checked = cellularDisabled;
     $("#wifi-setup-fields").classList.toggle("hidden", !cellularDisabled);
     $("#cellular-notice").classList.toggle("hidden", cellularDisabled);
+    $("#cellular-apn-field").classList.toggle("hidden", cellularDisabled);
+  }
+
+  function validateMonitorUrl(value) {
+    let url;
+    try { url = new URL(value); } catch (_) { throw new Error("请输入有效的监控服务 HTTPS 地址。"); }
+    if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.search || url.hash || /[?#@]/.test(value.slice(8))) {
+      throw new Error("监控服务地址必须使用 HTTPS，且不能包含凭据、查询参数或片段。");
+    }
+    return url.href.replace(/\/$/, "");
+  }
+
+  function updateMonitorEnrollment(data) {
+    const hasIdentity = Boolean(data.device_id && data.device_key_configured);
+    const enrolled = data.monitor_enrolled === true || (hasIdentity && data.monitor_enrolled === undefined);
+    monitorPending = hasIdentity && !enrolled;
+    monitorEnrolled = enrolled;
+    const status = $("#monitor-enrollment-state");
+    status.dataset.state = enrolled ? "migrated" : monitorPending ? "pending" : "unknown";
+    status.textContent = enrolled ? "已接入" : monitorPending ? "待完成" : "待接入";
+    $("#monitor-device-id").value = data.device_id || "";
+    const monitorUrlField = form.elements.namedItem("monitor_url");
+    if (monitorUrlField) monitorUrlField.readOnly = enrolled;
+    $("#monitor-enrollment-code-field").classList.toggle("hidden", enrolled);
+    $("#monitor-enroll-button").classList.toggle("hidden", enrolled);
+    $("#monitor-enrollment-help").textContent = enrolled
+      ? "通知由监控台统一分发；旧渠道凭据已从设备清除，USB 配置入口仍可用于设备维护。"
+      : monitorPending
+        ? "设备身份已保存，可继续接入；若监控台已登记，会先用此身份恢复验证。"
+        : "接入时会加密迁移旧渠道配置；服务端登记、设备密钥心跳验证和设备配置保存均成功后，才清除设备上的旧凭据。USB 配置入口始终保留。";
+    $("#notification-migration-fields").classList.toggle("hidden", enrolled);
+    $("#notification-centralized").classList.toggle("hidden", !enrolled);
+    $("#monitor-enroll-button").textContent = monitorPending ? "继续完成接入" : "接入监控台并迁移通知";
+    $("#monitor-enroll-button").disabled = monitorEnrolling || monitorEnrolled || fieldset.disabled || (!localUsb && !adminPassword);
+    const link = $("#monitor-console-link");
+    try {
+      const url = new URL(data.monitor_url);
+      link.href = `${url.origin}${url.pathname.replace(/\/$/, "")}/monitor`;
+      link.hidden = !enrolled;
+    } catch (_) { link.hidden = true; }
+  }
+
+  async function enrollMonitor() {
+    if (monitorEnrolling || monitorEnrolled) return;
+    let monitorUrl;
+    const code = $("#monitor-enrollment-code").value.trim();
+    try {
+      monitorUrl = validateMonitorUrl(formValue("monitor_url").trim());
+      if ((!monitorPending && code.length < 8) || code.length > 128) throw new Error("邀请码长度应为 8 至 128 个字符。");
+    } catch (error) {
+      setNotice(error.message, true);
+      return;
+    }
+    const confirmation = monitorPending
+      ? "尝试恢复上次接入。设备会先使用已保存身份验证；若监控台尚未登记，再使用邀请码完成接入。"
+      : "将旧通知渠道加密迁移到监控服务。仅在服务端登记、设备密钥心跳验证和设备配置保存全部成功后，才清除设备上的旧渠道凭据。USB 配置入口仍可用于设备维护。继续？";
+    if (!confirm(confirmation)) return;
+
+    const button = $("#monitor-enroll-button");
+    monitorEnrolling = true;
+    button.disabled = true;
+    $("#monitor-enrollment-state").dataset.state = "pending";
+    $("#monitor-enrollment-state").textContent = "接入中";
+    setNotice(monitorPending ? "正在恢复监控接入…" : "正在登记设备并迁移旧通知渠道…");
+    try {
+      const enrollment = await request({op: "monitor.enroll", code, monitor_url: monitorUrl});
+      if (enrollment.legacy_credentials_cleared !== true) throw new Error("设备未确认旧渠道凭据已清除");
+      const data = await loadConfig();
+      clearLegacyNotificationForm();
+      $("#monitor-enrollment-code").value = "";
+      updateMonitorEnrollment(data);
+      setNotice(`设备 ${data.device_id} 已接入监控台；旧渠道凭据已清除，USB 配置入口仍可使用。`);
+    } catch (error) {
+      try { await loadConfig(); } catch (_) { /* Keep the current form state if local config cannot be read. */ }
+      const status = $("#monitor-enrollment-state");
+      status.dataset.state = "error";
+      status.textContent = monitorPending ? "待重试" : "接入失败";
+      setNotice(`监控接入未完成：${error.message}。旧渠道凭据未确认清除，仍可通过 USB 配置入口检查设备并重试。`, true);
+    } finally {
+      monitorEnrolling = false;
+      button.disabled = monitorEnrolled || fieldset.disabled || (!localUsb && !adminPassword);
+    }
   }
 
   function renderWizardStep() {
@@ -325,7 +479,9 @@
   function updateStatusView(data) {
     $("#status-version").textContent = data.version || "--";
     $("#status-mode").textContent = data.mode === "cellular" ? "4G" : data.mode === "wifi" ? "Wi-Fi" : "--";
-    $("#status-wifi").textContent = data.wifi_connected ? "已连接" : "未连接";
+    $("#status-wifi").textContent = data.wifi_connected
+      ? `已连接 · ${data.wifi_active_network === "backup" ? "备用 Wi-Fi" : "主 Wi-Fi"}${data.wifi_active_ssid ? `（${data.wifi_active_ssid}）` : ""}`
+      : "未连接";
     $("#status-cellular").textContent = data.modem_available ? "蜂窝模块可用" : "蜂窝模块未启用";
     $("#status-ap").textContent = data.ap_active === true ? (data.ap_ssid || "广播中") : data.ap_active === false ? "已关闭" : "按网络状态切换";
     if (!data.config_valid) {
@@ -356,6 +512,7 @@
 
   async function loadConfig() {
     const data = await request({op: "config.get"});
+    updateNotificationConfiguration(data);
     configuredSecrets.clear();
     for (const [key, value] of Object.entries(data)) {
       if (key.endsWith("_configured")) {
@@ -367,6 +524,7 @@
         setFormValue(key, value);
       }
     }
+    updateMonitorEnrollment(data);
     setWizardValue("#setup-wifi-ssid", data.wifi_ssid || "");
     setWizardValue("#setup-wifi2-ssid", data.wifi2_ssid || "");
     setWizardValue("#setup-admin-phone", data.admin_phone || "");
@@ -481,7 +639,7 @@
     const cellularDisabled = $("#cellular-disabled").checked;
     if (!$("#setup-confirm").checked) throw new Error("请确认设备及配置内容后继续。");
     if (cellularDisabled && !$("#setup-wifi-ssid").value.trim()) throw new Error("Wi-Fi 模式需要填写上游 Wi-Fi 名称。");
-    if (!$("#setup-admin-phone").value.trim()) throw new Error("请先设置管理员手机号，作为短信管理授权号码。");
+    if (!cellularDisabled && !$("#setup-admin-phone").value.trim()) throw new Error("4G 模式需要设置管理员手机号，以授权管理员短信命令。");
     const apPassword = $("#setup-ap-password").value;
     if (!configuredSecrets.has("ap_password") && apPassword.length < 8) throw new Error("首次初始化需要设置至少 8 位的配网 AP 密码。");
     if (apPassword && (apPassword.length < 8 || apPassword.length > 63)) throw new Error("配网 AP 密码长度应为 8 至 63 位。");
@@ -517,8 +675,20 @@
     return input ? input.value : "";
   }
 
+  function clearLegacyNotificationForm() {
+    form.querySelectorAll("[name]").forEach(input => {
+      if (!$("#notification-migration-fields").contains(input)) return;
+      input.value = "";
+      input.placeholder = "";
+      configuredSecrets.delete(input.name);
+    });
+    $("#notification-migration-fields").querySelectorAll("[data-clear]").forEach(input => { input.checked = false; });
+  }
+
   async function saveConfig() {
-    const fields = Array.from(form.querySelectorAll("[name]"));
+    const enrolled = monitorEnrolled;
+    const fields = Array.from(form.querySelectorAll("[name]")).filter(input =>
+      !enrolled || !$("#notification-migration-fields").contains(input));
     for (const input of fields) {
       const key = input.name;
       const value = input.value;
@@ -533,35 +703,8 @@
     if (!localUsb && formValue("web_admin_password")) adminPassword = formValue("web_admin_password");
     form.querySelectorAll("[data-clear]").forEach(node => { node.checked = false; });
     await loadStatus();
+    await loadConfig();
     setNotice(`配置已保存 · 第 ${saved.generation} 代。重启后应用网络变更。`);
-  }
-
-  async function sendNotificationTest() {
-    const title = $("#notification-test-title").value.trim();
-    const body = $("#notification-test-body").value.trim();
-    if (new TextEncoder().encode(title).length >= 128) throw new Error("测试通知标题不能超过 127 字节。");
-    if (new TextEncoder().encode(body).length >= 1024) throw new Error("测试通知正文不能超过 1023 字节。");
-    const payload = {op: "notify.test"};
-    if (title) payload.title = title;
-    if (body) payload.body = body;
-    const result = await request(payload);
-    const providers = Array.isArray(result?.providers) ? result.providers : [];
-    const successfulProviders = providers.filter(provider => provider && provider.ok && provider.provider).map(provider => provider.provider);
-    const failedProviders = providers.filter(provider => !provider || !provider.ok).map(provider => {
-      const name = provider?.provider || "未知渠道";
-      return provider?.status_code ? `${name}（HTTP ${provider.status_code}）` : name;
-    });
-    const configured = Number.isFinite(result?.configured) ? result.configured : providers.length;
-    const succeeded = Number.isFinite(result?.succeeded) ? result.succeeded : successfulProviders.length;
-    if (result?.sent === false || succeeded < configured) {
-      const details = [
-        successfulProviders.length ? `成功：${successfulProviders.join("、")}` : "",
-        failedProviders.length ? `失败：${failedProviders.join("、")}` : "",
-      ].filter(Boolean).join("；");
-      setNotice(`测试通知部分成功 · ${succeeded}/${configured} 个渠道${details ? ` · ${details}` : ""}`, true);
-      return;
-    }
-    setNotice(`测试通知已发送${successfulProviders.length ? ` · ${successfulProviders.join("、")}` : ""}`);
   }
 
   async function exportConfig() {
@@ -594,6 +737,7 @@
     setNotice("固件已验证，设备正在重启。");
   }
 
+  bindSecretClearLabels();
   $("#refresh-button").addEventListener("click", () => refreshAll().catch(error => setNotice(error.message, true)));
   $("#scan-usb-button").addEventListener("click", () => scanUsb().catch(error => setNotice(error.message, true)));
   usbSelect.addEventListener("change", () => { $("#connect-button").disabled = !selectedPort() || Boolean(usbSession) || usbBusy; });
@@ -604,6 +748,10 @@
   $("#scan-wifi-manage").addEventListener("click", () => scanWifi().catch(error => setNotice(`Wi-Fi 扫描失败：${error.message}`, true)));
   $("#wifi-scan-results").addEventListener("change", event => { $("#setup-wifi-ssid").value = event.target.value; });
   $("#cellular-disabled").addEventListener("change", () => setMode($("#cellular-disabled").checked ? "wifi" : "cellular"));
+  const modeField = form.elements.namedItem("mode");
+  if (modeField && typeof modeField.addEventListener === "function") {
+    modeField.addEventListener("change", event => setMode(event.target.value));
+  }
   $("#wizard-back").addEventListener("click", () => { wizardStep = Math.max(0, wizardStep - 1); renderWizardStep(); });
   $("#wizard-next").addEventListener("click", () => {
     if (localUsb && !usbSession) return setNotice("请先连接 USB 设备。", true);
@@ -616,13 +764,7 @@
   $("#setup-save").addEventListener("click", () => saveSetup().catch(error => setNotice(error.message, true)));
   $("#reinitialize-button").addEventListener("click", () => showInitialization("重新配置设备，不会清除现有设置"));
   $("#save-button").addEventListener("click", () => saveConfig().catch(error => setNotice(error.message, true)));
-  $("#notification-test-button").addEventListener("click", async () => {
-    const button = $("#notification-test-button");
-    button.disabled = true;
-    try { await sendNotificationTest(); }
-    catch (error) { setNotice(`测试通知失败：${error.message}`, true); }
-    finally { button.disabled = false; }
-  });
+  $("#monitor-enroll-button").addEventListener("click", enrollMonitor);
   $("#export-button").addEventListener("click", () => exportConfig().catch(error => setNotice(error.message, true)));
   $("#logs-button").addEventListener("click", () => loadLogs().catch(error => setNotice(error.message, true)));
   $("#reboot-button").addEventListener("click", async () => {

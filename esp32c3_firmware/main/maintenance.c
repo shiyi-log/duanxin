@@ -18,6 +18,11 @@
 #include "freertos/task.h"
 #include "mbedtls/constant_time.h"
 #include "notification_service.h"
+#include "monitor_client.h"
+#include "modem_protocol.h"
+#include "modem_service.h"
+#include "esp_netif.h"
+#include "esp_random.h"
 
 #define CONSOLE_LINE_SIZE 4096
 #define LOG_RING_COUNT 48
@@ -61,8 +66,103 @@ void maintenance_init(fw_config_t *config)
 {
     s_config = config;
     s_request_mutex = xSemaphoreCreateMutexStatic(&s_request_mutex_storage);
+    notification_service_init();
+    monitor_client_start();
     update_admin_password();
     s_original_vprintf = esp_log_set_vprintf(tee_log);
+}
+
+void maintenance_config_snapshot(fw_config_t *config)
+{
+    xSemaphoreTake(s_request_mutex, portMAX_DELAY);
+    *config = *s_config;
+    xSemaphoreGive(s_request_mutex);
+}
+
+esp_err_t maintenance_config_commit(const fw_config_t *expected, fw_config_t *updated)
+{
+    xSemaphoreTake(s_request_mutex, portMAX_DELAY);
+    esp_err_t err = memcmp(s_config, expected, sizeof(*s_config)) == 0
+        ? config_store_save(updated) : ESP_ERR_INVALID_STATE;
+    if (err == ESP_OK) { *s_config = *updated; update_admin_password(); }
+    xSemaphoreGive(s_request_mutex);
+    return err;
+}
+
+static cJSON *monitor_enroll_response(const cJSON *request)
+{
+    const cJSON *code = cJSON_GetObjectItemCaseSensitive(request, "code");
+    const cJSON *monitor_url = cJSON_GetObjectItemCaseSensitive(request, "monitor_url");
+    if (!cJSON_IsString(code) || !cJSON_IsString(monitor_url)) return NULL;
+    fw_config_t *original = malloc(sizeof(*original));
+    fw_config_t *paired = malloc(sizeof(*paired));
+    cJSON *response = cJSON_CreateObject();
+    if (!original || !paired || !response) { free(original); free(paired); cJSON_Delete(response); return NULL; }
+    maintenance_config_snapshot(original);
+    *paired = *original;
+    bool recover_pending = paired->device_id[0] && paired->device_key[0] && !paired->monitor_enrolled;
+    esp_err_t err = original->monitor_enrolled ? ESP_ERR_INVALID_STATE : ESP_OK;
+    if (fw_config_set(paired, "monitor_url", monitor_url->valuestring) != ESP_OK ||
+        !monitor_url->valuestring[0]) err = ESP_ERR_INVALID_ARG;
+    if (err == ESP_OK && (!paired->device_id[0] || !paired->device_key[0])) {
+        uint8_t random[48]; esp_fill_random(random, sizeof(random));
+        for (unsigned i = 0; i < 16; ++i) snprintf(paired->device_id + i * 2, 3, "%02x", random[i]);
+        for (unsigned i = 0; i < 32; ++i) snprintf(paired->device_key + i * 2, 3, "%02x", random[i+16]);
+        memset(random, 0, sizeof(random));
+    }
+    if (err == ESP_OK && !original->monitor_enrolled &&
+        memcmp(original, paired, sizeof(*original)) != 0) {
+        err = maintenance_config_commit(original, paired);
+        if (err == ESP_OK) *original = *paired;
+    }
+    if (err == ESP_OK && original->monitor_enrolled) err = ESP_ERR_INVALID_STATE;
+    if (err == ESP_OK) err = monitor_client_enroll(original, code->valuestring, recover_pending, paired);
+    if (err == ESP_OK) paired->monitor_enrolled = true;
+    if (err == ESP_OK) fw_config_clear_legacy_notifications(paired);
+    if (err == ESP_OK) err = maintenance_config_commit(original, paired);
+    cJSON_AddBoolToObject(response, "ok", err == ESP_OK);
+    if (err == ESP_OK) {
+        cJSON *data = cJSON_AddObjectToObject(response, "data");
+        cJSON_AddStringToObject(data, "device_id", paired->device_id);
+        cJSON_AddBoolToObject(data, "legacy_credentials_cleared", true);
+        cJSON_AddBoolToObject(data, "monitor_enrolled", true);
+    } else cJSON_AddStringToObject(response, "error", err == ESP_ERR_NOT_SUPPORTED
+        ? "Legacy server_url/server_token cannot be migrated automatically; existing settings retained"
+        : "Registration or final NVS save was not confirmed. Before verification, legacy credentials are retained; after a storage failure, read device state through USB before retrying.");
+    memset(original, 0, sizeof(*original)); memset(paired, 0, sizeof(*paired)); free(original); free(paired);
+    return response;
+}
+
+static bool is_monitor_enroll_request(const cJSON *request)
+{
+    const cJSON *op = cJSON_GetObjectItemCaseSensitive(request, "op");
+    return cJSON_IsString(op) && strcmp(op->valuestring, "monitor.enroll") == 0;
+}
+
+esp_err_t maintenance_sms_command(const char *phone, const char *command, char *reply, size_t reply_size, bool *reboot)
+{
+    *reboot = false;
+    xSemaphoreTake(s_request_mutex, portMAX_DELAY);
+    if (!modem_phone_equal(phone, s_config->admin_phone)) {
+        xSemaphoreGive(s_request_mutex); return ESP_ERR_NOT_ALLOWED;
+    }
+    esp_err_t err = ESP_OK;
+    if (strcmp(command, "SMS:get ip") == 0) {
+        esp_netif_ip_info_t info = {0};
+        esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+        if (!netif || esp_netif_get_ip_info(netif, &info) != ESP_OK || !info.ip.addr) {
+            netif = esp_netif_get_handle_from_ifkey("PPP_DEF");
+            if (netif) esp_netif_get_ip_info(netif, &info);
+        }
+        snprintf(reply, reply_size, "IP: " IPSTR "; setup AP: %s", IP2STR(&info.ip), g_app_runtime.ap_active ? "192.168.4.1" : "off");
+    } else if (strcmp(command, "SMS:reset") == 0) {
+        snprintf(reply, reply_size, "Device reboot requested."); *reboot = true;
+    } else if (strcmp(command, "SMS:factory reset") == 0) {
+        err = config_store_reset(s_config);
+        if (err == ESP_OK) { update_admin_password(); g_app_runtime.config_valid = false; snprintf(reply, reply_size, "Factory reset complete. Configure via USB or setup AP."); *reboot = true; }
+    } else err = ESP_ERR_NOT_SUPPORTED;
+    xSemaphoreGive(s_request_mutex);
+    return err;
 }
 
 static bool admin_password_matches(const char *supplied)
@@ -91,10 +191,13 @@ static cJSON *status_json(void)
     cJSON_AddBoolToObject(status, "config_valid", g_app_runtime.config_valid);
     cJSON_AddBoolToObject(status, "safe_mode", g_app_runtime.safe_mode);
     cJSON_AddBoolToObject(status, "wifi_connected", g_app_runtime.wifi_connected);
+    cJSON_AddStringToObject(status, "wifi_active_ssid", g_app_runtime.wifi_active_ssid);
+    cJSON_AddStringToObject(status, "wifi_active_network", g_app_runtime.wifi_active_network);
     cJSON_AddBoolToObject(status, "ap_active", g_app_runtime.ap_active);
     cJSON_AddStringToObject(status, "ap_ssid", g_app_runtime.ap_ssid);
     cJSON_AddBoolToObject(status, "web_available", g_app_runtime.web_available);
-    cJSON_AddBoolToObject(status, "modem_available", g_app_runtime.modem_available);
+    cJSON_AddBoolToObject(status, "modem_available", modem_service_available());
+    cJSON_AddBoolToObject(status, "cellular_connected", modem_service_data_connected());
     cJSON_AddStringToObject(status, "mode", s_config ? s_config->mode : "unknown");
     cJSON_AddStringToObject(status, "reason", g_app_runtime.reason ? g_app_runtime.reason : "");
     return status;
@@ -162,23 +265,9 @@ static bool is_notify_test_request(const cJSON *request)
     return cJSON_IsString(op) && op->valuestring && strcmp(op->valuestring, "notify.test") == 0;
 }
 
-static cJSON *notify_test_response(const cJSON *request, const fw_config_t *config)
+static cJSON *notify_test_response(const cJSON *request)
 {
-    const cJSON *title_item = cJSON_GetObjectItemCaseSensitive(request, "title");
-    const cJSON *body_item = cJSON_GetObjectItemCaseSensitive(request, "body");
-    const char *title = cJSON_IsString(title_item) ? title_item->valuestring : "ESP32 通知测试";
-    const char *body = cJSON_IsString(body_item) ? body_item->valuestring : "ESP32 通知通道测试消息";
-    cJSON *data = NULL;
-    esp_err_t err = notification_service_send(config, title, body, &data);
-    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
-        cJSON_Delete(data);
-        return error_response(request, "notification test could not be completed");
-    }
-    if (!data) return error_response(request, "unable to build notification result");
-    if (err == ESP_ERR_NOT_FOUND) {
-        return make_response(request, false, data, "no notification provider configured");
-    }
-    return make_response(request, true, data, NULL);
+    return error_response(request, "notification channels are managed and tested in the monitoring console");
 }
 
 static cJSON *handle_json(const cJSON *request)
@@ -194,7 +283,23 @@ static cJSON *handle_json(const cJSON *request)
         if (err != ESP_OK) return error_response(request, esp_err_to_name(err));
         return make_response(request, true, records, NULL);
     }
+    if (strcmp(op, "monitor.status") == 0) return make_response(request, true, monitor_client_status(), NULL);
     if (strcmp(op, "status") == 0) return make_response(request, true, status_json(), NULL);
+    if (strcmp(op, "notify.status") == 0) {
+        const cJSON *job_id = cJSON_GetObjectItemCaseSensitive(request, "job_id");
+        cJSON *data = NULL;
+        if (!cJSON_IsString(job_id) || !job_id->valuestring || !job_id->valuestring[0]) {
+            return error_response(request, "notification job_id is required");
+        }
+        esp_err_t err = notification_service_get_job(job_id->valuestring, &data);
+        if (err != ESP_OK) {
+            cJSON_Delete(data);
+            return error_response(request, err == ESP_ERR_NOT_FOUND ?
+                                  "notification test job not found" :
+                                  "unable to query notification test; try again");
+        }
+        return make_response(request, true, data, NULL);
+    }
     if (strcmp(op, "logs") == 0) {
         cJSON *data = logs_json();
         if (!data) return error_response(request, "unable to build log snapshot");
@@ -299,12 +404,9 @@ static cJSON *handle_json(const cJSON *request)
 cJSON *maintenance_handle_json(const cJSON *request)
 {
     if (!s_request_mutex) return error_response(request, "maintenance is unavailable");
+    if (is_monitor_enroll_request(request)) return monitor_enroll_response(request);
     if (is_notify_test_request(request)) {
-        fw_config_t snapshot;
-        xSemaphoreTake(s_request_mutex, portMAX_DELAY);
-        snapshot = *s_config;
-        xSemaphoreGive(s_request_mutex);
-        return notify_test_response(request, &snapshot);
+        return notify_test_response(request);
     }
     xSemaphoreTake(s_request_mutex, portMAX_DELAY);
     cJSON *response = handle_json(request);
@@ -318,13 +420,17 @@ cJSON *maintenance_handle_web_json(const cJSON *request, const char *password,
     *permitted = false;
     if (!s_request_mutex) return NULL;
     xSemaphoreTake(s_request_mutex, portMAX_DELAY);
-    if (is_notify_test_request(request)) {
+    if (is_monitor_enroll_request(request)) {
         bool allowed = admin_password_matches(password);
-        fw_config_t snapshot;
-        if (allowed) snapshot = *s_config;
         xSemaphoreGive(s_request_mutex);
         *permitted = allowed;
-        return allowed ? notify_test_response(request, &snapshot) : NULL;
+        return allowed ? monitor_enroll_response(request) : NULL;
+    }
+    if (is_notify_test_request(request)) {
+        bool allowed = admin_password_matches(password);
+        xSemaphoreGive(s_request_mutex);
+        *permitted = allowed;
+        return allowed ? notify_test_response(request) : NULL;
     }
     const cJSON *op_item = cJSON_GetObjectItemCaseSensitive(request, "op");
     const char *op = cJSON_IsString(op_item) ? op_item->valuestring : NULL;

@@ -1,6 +1,7 @@
 #include "fw_config.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,9 +29,25 @@ void fw_config_defaults(fw_config_t *config)
 
 bool fw_config_validate(const fw_config_t *config, char *reason, size_t reason_size)
 {
-    if (strcmp(config->mode, "wifi") != 0 && strcmp(config->mode, "cellular") != 0) {
-        set_reason(reason, reason_size, "mode must be wifi or cellular");
+    if (strcmp(config->mode, "wifi") != 0 && strcmp(config->mode, "cellular") != 0 && strcmp(config->mode, "mix") != 0) {
+        set_reason(reason, reason_size, "mode must be wifi, cellular or mix");
         return false;
+    }
+    if ((config->monitor_url[0] && (strncmp(config->monitor_url, "https://", 8) != 0 ||
+         strchr(config->monitor_url, '\r') || strchr(config->monitor_url, '\n') ||
+         strchr(config->monitor_url + 8, '@') || strchr(config->monitor_url + 8, '?') ||
+         strchr(config->monitor_url + 8, '#') || !config->monitor_url[8])) ||
+        (config->keepalive_url[0] && (strncmp(config->keepalive_url, "https://", 8) != 0 ||
+         strchr(config->keepalive_url, '\r') || strchr(config->keepalive_url, '\n') ||
+         strchr(config->keepalive_url + 8, '@')))) {
+        set_reason(reason, reason_size, "monitor/keepalive URLs must use HTTPS without credentials");
+        return false;
+    }
+    for (const char *p = config->cellular_apn; *p; ++p) {
+        if (!( (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+               (*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '_')) {
+            set_reason(reason, reason_size, "invalid cellular APN"); return false;
+        }
     }
     size_t ap_password_len = strnlen(config->ap_password, sizeof(config->ap_password));
     size_t wifi_ssid_len = strnlen(config->wifi_ssid, sizeof(config->wifi_ssid));
@@ -68,6 +85,11 @@ typedef struct {
 static size_t string_fields(fw_config_t *config, string_field_t *fields)
 {
     const string_field_t source[] = {
+        {"monitor_url", config->monitor_url, sizeof(config->monitor_url), false},
+        {"device_id", config->device_id, sizeof(config->device_id), false},
+        {"device_key", config->device_key, sizeof(config->device_key), true},
+        {"keepalive_url", config->keepalive_url, sizeof(config->keepalive_url), false},
+        {"cellular_apn", config->cellular_apn, sizeof(config->cellular_apn), false},
         {"mode", config->mode, sizeof(config->mode), false},
         {"wifi_ssid", config->wifi_ssid, sizeof(config->wifi_ssid), false},
         {"wifi_password", config->wifi_password, sizeof(config->wifi_password), true},
@@ -123,7 +145,7 @@ esp_err_t fw_config_set(fw_config_t *config, const char *key, const char *value)
         else config->keepalive_sec = (uint32_t)number;
         return ESP_OK;
     }
-    string_field_t fields[34];
+    string_field_t fields[40];
     size_t count = string_fields(config, fields);
     for (size_t i = 0; i < count; ++i) {
         if (strcmp(key, fields[i].key) != 0) continue;
@@ -140,7 +162,7 @@ cJSON *fw_config_to_json(const fw_config_t *config, bool include_secrets)
     cJSON *root = cJSON_CreateObject();
     if (!root) return NULL;
     fw_config_t copy = *config;
-    string_field_t fields[34];
+    string_field_t fields[40];
     size_t count = string_fields(&copy, fields);
     for (size_t i = 0; i < count; ++i) {
         if (fields[i].secret && !include_secrets) {
@@ -155,6 +177,7 @@ cJSON *fw_config_to_json(const fw_config_t *config, bool include_secrets)
     cJSON_AddNumberToObject(root, "heartbeat_sec", config->heartbeat_sec);
     cJSON_AddNumberToObject(root, "keepalive_sec", config->keepalive_sec);
     cJSON_AddNumberToObject(root, "generation", config->generation);
+    cJSON_AddBoolToObject(root, "monitor_enrolled", config->monitor_enrolled);
     return root;
 }
 
@@ -162,7 +185,7 @@ esp_err_t fw_config_from_json(fw_config_t *config, const cJSON *root)
 {
     if (!cJSON_IsObject(root)) return ESP_ERR_INVALID_ARG;
     fw_config_t next = *config;
-    string_field_t fields[34];
+    string_field_t fields[40];
     size_t count = string_fields(&next, fields);
     for (size_t i = 0; i < count; ++i) {
         const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, fields[i].key);
@@ -174,15 +197,60 @@ esp_err_t fw_config_from_json(fw_config_t *config, const cJSON *root)
     const cJSON *heartbeat = cJSON_GetObjectItemCaseSensitive(root, "heartbeat_sec");
     const cJSON *keepalive = cJSON_GetObjectItemCaseSensitive(root, "keepalive_sec");
     if (heartbeat) {
-        if (!cJSON_IsNumber(heartbeat) || heartbeat->valuedouble < 0) return ESP_ERR_INVALID_ARG;
+        if (!cJSON_IsNumber(heartbeat) || !isfinite(heartbeat->valuedouble) || heartbeat->valuedouble < 0 || heartbeat->valuedouble > UINT32_MAX || floor(heartbeat->valuedouble) != heartbeat->valuedouble) return ESP_ERR_INVALID_ARG;
         next.heartbeat_sec = (uint32_t)heartbeat->valuedouble;
     }
     if (keepalive) {
-        if (!cJSON_IsNumber(keepalive) || keepalive->valuedouble < 0) return ESP_ERR_INVALID_ARG;
+        if (!cJSON_IsNumber(keepalive) || !isfinite(keepalive->valuedouble) || keepalive->valuedouble < 0 || keepalive->valuedouble > UINT32_MAX || floor(keepalive->valuedouble) != keepalive->valuedouble) return ESP_ERR_INVALID_ARG;
         next.keepalive_sec = (uint32_t)keepalive->valuedouble;
+    }
+    const cJSON *monitor_enrolled = cJSON_GetObjectItemCaseSensitive(root, "monitor_enrolled");
+    if (monitor_enrolled) {
+        if (!cJSON_IsBool(monitor_enrolled)) return ESP_ERR_INVALID_ARG;
+        next.monitor_enrolled = cJSON_IsTrue(monitor_enrolled);
     }
     char reason[96];
     if (!fw_config_validate(&next, reason, sizeof(reason))) return ESP_ERR_INVALID_ARG;
     *config = next;
     return ESP_OK;
+}
+
+bool fw_config_has_legacy_notifications(const fw_config_t *config)
+{
+    return config && (config->smtp_host[0] || config->smtp_user[0] ||
+           config->smtp_password[0] || config->smtp_to[0] || config->pushplus_token[0] ||
+           config->gotify_url[0] || config->gotify_token[0] || config->telegram_bot_token[0] ||
+           config->telegram_chat_id[0] || config->server_url[0] || config->server_token[0] ||
+           config->feishu_webhook_url[0] || config->feishu_sign_secret[0] ||
+           config->dingtalk_webhook_url[0] || config->dingtalk_sign_secret[0] ||
+           config->wecom_webhook_url[0] || config->bark_url[0] || config->bark_device_key[0] ||
+           config->serverchan_url[0] || config->custom_webhook_url[0] ||
+           config->custom_webhook_token[0]);
+}
+
+void fw_config_clear_legacy_notifications(fw_config_t *config)
+{
+    if (!config) return;
+    memset(config->smtp_host, 0, sizeof(config->smtp_host));
+    snprintf(config->smtp_port, sizeof(config->smtp_port), "465");
+    memset(config->smtp_user, 0, sizeof(config->smtp_user));
+    memset(config->smtp_password, 0, sizeof(config->smtp_password));
+    memset(config->smtp_to, 0, sizeof(config->smtp_to));
+    memset(config->pushplus_token, 0, sizeof(config->pushplus_token));
+    memset(config->gotify_url, 0, sizeof(config->gotify_url));
+    memset(config->gotify_token, 0, sizeof(config->gotify_token));
+    memset(config->telegram_bot_token, 0, sizeof(config->telegram_bot_token));
+    memset(config->telegram_chat_id, 0, sizeof(config->telegram_chat_id));
+    memset(config->server_url, 0, sizeof(config->server_url));
+    memset(config->server_token, 0, sizeof(config->server_token));
+    memset(config->feishu_webhook_url, 0, sizeof(config->feishu_webhook_url));
+    memset(config->feishu_sign_secret, 0, sizeof(config->feishu_sign_secret));
+    memset(config->dingtalk_webhook_url, 0, sizeof(config->dingtalk_webhook_url));
+    memset(config->dingtalk_sign_secret, 0, sizeof(config->dingtalk_sign_secret));
+    memset(config->wecom_webhook_url, 0, sizeof(config->wecom_webhook_url));
+    memset(config->bark_url, 0, sizeof(config->bark_url));
+    memset(config->bark_device_key, 0, sizeof(config->bark_device_key));
+    memset(config->serverchan_url, 0, sizeof(config->serverchan_url));
+    memset(config->custom_webhook_url, 0, sizeof(config->custom_webhook_url));
+    memset(config->custom_webhook_token, 0, sizeof(config->custom_webhook_token));
 }

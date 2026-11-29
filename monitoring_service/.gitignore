@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+# Public Vite build defaults only; never add server/device credentials here.
+!admin-ui/.env
+!admin-ui/.env.development
+!admin-ui/.env.production
+!admin-ui/.env.analyze
+.venv/
+__pycache__/
+.pytest_cache/
+data/
+admin-ui/node_modules/
+admin-ui/dist/
+**/node_modules/
+**/dist/

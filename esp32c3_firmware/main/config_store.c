@@ -43,6 +43,61 @@ typedef struct {
     uint32_t crc32;
 } fw_config_v1_t;
 
+/* Frozen schema-2 prefix; offsets are compile-time checked against the old layout. */
+typedef struct {
+    unsigned char prefix[offsetof(fw_config_t, monitor_url)];
+    uint32_t crc32;
+} fw_config_v2_t;
+_Static_assert(offsetof(fw_config_v2_t, crc32) == offsetof(fw_config_t, monitor_url), "schema-2 layout mismatch");
+
+/* Frozen schema-3 layout. The enrollment flag is appended after this layout. */
+typedef struct {
+    uint32_t magic;
+    uint32_t schema;
+    uint32_t generation;
+    char mode[12];
+    char wifi_ssid[33];
+    char wifi_password[65];
+    char wifi2_ssid[33];
+    char wifi2_password[65];
+    char ap_password[65];
+    char web_admin_password[65];
+    char admin_phone[24];
+    char own_phone[24];
+    char note[96];
+    uint32_t heartbeat_sec;
+    uint32_t keepalive_sec;
+    char smtp_host[128];
+    char smtp_port[8];
+    char smtp_user[96];
+    char smtp_password[96];
+    char smtp_to[128];
+    char pushplus_token[128];
+    char gotify_url[192];
+    char gotify_token[128];
+    char telegram_bot_token[128];
+    char telegram_chat_id[64];
+    char server_url[192];
+    char server_token[128];
+    char feishu_webhook_url[192];
+    char feishu_sign_secret[96];
+    char dingtalk_webhook_url[192];
+    char dingtalk_sign_secret[96];
+    char wecom_webhook_url[192];
+    char bark_url[128];
+    char bark_device_key[64];
+    char serverchan_url[256];
+    char custom_webhook_url[192];
+    char custom_webhook_token[64];
+    _Alignas(uint32_t) char monitor_url[192];
+    char device_id[48];
+    char device_key[96];
+    char keepalive_url[192];
+    char cellular_apn[64];
+    uint32_t crc32;
+} fw_config_v3_t;
+_Static_assert(offsetof(fw_config_v3_t, crc32) == offsetof(fw_config_t, monitor_enrolled), "schema-3 layout mismatch");
+
 static uint32_t crc32_bytes(const void *data, size_t length)
 {
     const uint8_t *bytes = data;
@@ -64,6 +119,14 @@ static uint32_t config_crc(const fw_config_t *config)
 static uint32_t config_v1_crc(const fw_config_v1_t *config)
 {
     return crc32_bytes(config, offsetof(fw_config_v1_t, crc32));
+}
+
+static void migrate_v3_config(const fw_config_v3_t *old, fw_config_t *config)
+{
+    fw_config_defaults(config);
+    memcpy(config, old, offsetof(fw_config_v3_t, crc32));
+    config->schema = FW_CONFIG_SCHEMA;
+    config->monitor_enrolled = old->device_id[0] != '\0' && old->device_key[0] != '\0';
 }
 
 static void migrate_v1_config(const fw_config_v1_t *old, fw_config_t *config)
@@ -117,6 +180,40 @@ static bool read_slot(int slot, fw_config_t *config)
         return err == ESP_OK && current_size == sizeof(*config) &&
             config->magic == FW_CONFIG_MAGIC && config->schema == FW_CONFIG_SCHEMA &&
             config->crc32 == config_crc(config);
+    }
+
+    if (size == sizeof(fw_config_v3_t)) {
+        fw_config_v3_t *old = malloc(sizeof(*old));
+        if (!old) { nvs_close(handle); return false; }
+        size_t old_size = sizeof(*old);
+        err = nvs_get_blob(handle, "payload", old, &old_size);
+        nvs_close(handle);
+        bool valid = err == ESP_OK && old_size == sizeof(*old) &&
+            old->magic == FW_CONFIG_MAGIC && old->schema == 3 &&
+            old->crc32 == crc32_bytes(old, offsetof(fw_config_v3_t, crc32));
+        if (valid) migrate_v3_config(old, config);
+        memset(old, 0, sizeof(*old)); free(old);
+        return valid;
+    }
+
+    if (size == sizeof(fw_config_v2_t)) {
+        fw_config_v2_t *old = calloc(1, sizeof(*old));
+        if (!old) { nvs_close(handle); return false; }
+        size_t old_size = sizeof(*old);
+        err = nvs_get_blob(handle, "payload", old, &old_size);
+        nvs_close(handle);
+        uint32_t header[3];
+        memcpy(header, old->prefix, sizeof(header));
+        bool valid = err == ESP_OK && old_size == sizeof(*old) &&
+            header[0] == FW_CONFIG_MAGIC && header[1] == 2 &&
+            old->crc32 == crc32_bytes(old->prefix, sizeof(old->prefix));
+        if (valid) {
+            fw_config_defaults(config);
+            memcpy(config, old->prefix, sizeof(old->prefix));
+            config->schema = FW_CONFIG_SCHEMA;
+        }
+        memset(old, 0, sizeof(*old)); free(old);
+        return valid;
     }
 
     if (size == sizeof(fw_config_v1_t)) {
@@ -175,13 +272,8 @@ esp_err_t config_store_load(fw_config_t *config)
     return result;
 }
 
-esp_err_t config_store_save(fw_config_t *config)
+static esp_err_t write_config(fw_config_t *config)
 {
-    char reason[96];
-    if (!fw_config_validate(config, reason, sizeof(reason))) {
-        ESP_LOGW(TAG, "Rejected invalid configuration: %s", reason);
-        return ESP_ERR_INVALID_ARG;
-    }
 
     fw_config_t next = *config;
     next.magic = FW_CONFIG_MAGIC;
@@ -207,6 +299,20 @@ esp_err_t config_store_save(fw_config_t *config)
     return ESP_OK;
 }
 
+esp_err_t config_store_save(fw_config_t *config)
+{
+    char reason[96];
+    if (!fw_config_validate(config, reason, sizeof(reason))) {
+        ESP_LOGW(TAG, "Rejected invalid configuration: %s", reason);
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = write_config(config);
+    /* Do not leave restorable legacy credentials in the inactive configuration bank. */
+    if (err == ESP_OK && config->monitor_enrolled && !fw_config_has_legacy_notifications(config))
+        err = write_config(config);
+    return err;
+}
+
 esp_err_t config_store_reset(fw_config_t *config)
 {
     if (!config) return ESP_ERR_INVALID_ARG;
@@ -215,7 +321,8 @@ esp_err_t config_store_reset(fw_config_t *config)
     fw_config_defaults(&defaults);
     defaults.generation = config->generation;
 
-    esp_err_t err = config_store_save(&defaults);
+    esp_err_t err = write_config(&defaults);
+    if (err == ESP_OK) err = write_config(&defaults);
     if (err == ESP_OK) *config = defaults;
     return err;
 }

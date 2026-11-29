@@ -12,6 +12,8 @@ typedef struct {
     bool web_available;
     bool modem_available;
     char ap_ssid[33];
+    char wifi_active_ssid[33];
+    char wifi_active_network[8];
     const char *reason;
 } app_runtime_t;
 
